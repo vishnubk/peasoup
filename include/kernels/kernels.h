@@ -353,3 +353,7 @@ template <class X, class Y>
 void device_conversion(X*, Y*, unsigned int,
 		       unsigned int, unsigned int);
 
+// coherent harmonic re-scoring (xml_candidate_study, sigma_ranking_v2 branch)
+float device_mean_power(cufftComplex* d_x, size_t first, size_t n);
+void device_coherent_rescore(const cufftComplex* d_X, long nbins, float norm, const double* d_r0s, int ncand,
+                             int H, float search_bins, float* d_out);

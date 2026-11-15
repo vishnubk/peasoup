@@ -115,6 +115,13 @@ public:
     search_options.append(XML::Element("nharmonics",args.nharmonics));
     search_options.append(XML::Element("npdmp",args.npdmp));
     search_options.append(XML::Element("min_snr",args.min_snr));
+    search_options.append(XML::Element("min_sigma",args.min_sigma));
+    search_options.append(XML::Element("rank_by_sigma",args.rank_by_sigma));
+    search_options.append(XML::Element("sigma_trials",args.sigma_trials));
+    search_options.append(XML::Element("coherent",args.coherent));
+    search_options.append(XML::Element("coh_nharms",args.coh_nharms));
+    search_options.append(XML::Element("rank_by_coherent",args.rank_by_coherent));
+    search_options.append(XML::Element("min_coh_snr",args.min_coh_snr));
     search_options.append(XML::Element("min_freq",args.min_freq));
     search_options.append(XML::Element("max_freq",args.max_freq));
     search_options.append(XML::Element("max_harm",args.max_harm));
@@ -252,6 +259,9 @@ public:
         cand.append(XML::Element("ecc", cand_ref.ecc));
         cand.append(XML::Element("nh", cand_ref.nh));
         cand.append(XML::Element("snr", cand_ref.snr));
+        cand.append(XML::Element("sigma", cand_ref.sigma));
+        cand.append(XML::Element("coh_snr", cand_ref.coh_snr));
+        cand.append(XML::Element("eta_fft", cand_ref.eta_fft));
         cand.append(XML::Element("folded_snr", cand_ref.folded_snr));
         cand.append(XML::Element("is_adjacent", cand_ref.is_adjacent));
         cand.append(XML::Element("is_physical", cand_ref.is_physical));
@@ -277,6 +287,9 @@ public:
       cand.append(XML::Element("acc",candidates[ii].acc));
       cand.append(XML::Element("nh",candidates[ii].nh));
       cand.append(XML::Element("snr",candidates[ii].snr));
+      cand.append(XML::Element("sigma",candidates[ii].sigma));
+      cand.append(XML::Element("coh_snr",candidates[ii].coh_snr));
+      cand.append(XML::Element("eta_fft",candidates[ii].eta_fft));
       cand.append(XML::Element("folded_snr",candidates[ii].folded_snr));
       cand.append(XML::Element("is_adjacent",candidates[ii].is_adjacent));
       cand.append(XML::Element("is_physical",candidates[ii].is_physical));

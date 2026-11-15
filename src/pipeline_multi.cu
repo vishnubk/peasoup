@@ -14,6 +14,7 @@
 #include <transforms/distiller.hpp>
 #include <transforms/harmonicfolder.hpp>
 #include <transforms/scorer.hpp>
+#include <transforms/coherent_rescorer.hpp>
 #include <transforms/template_bank_reader.hpp>
 #include <utils/exceptions.hpp>
 #include <utils/utils.hpp>
@@ -125,7 +126,7 @@ private:
         if (args.verbose) std::cout << "Skipping rednoise removal (--no_deredden)\n";
     } else {
         if (args.verbose) std::cout << "Calculating running median\n";
-        rednoise.calculate_median(d_pspec);
+        rednoise.calculate_median(d_pspec, args.boundary_5_freq, args.boundary_25_freq);  // CLI boundaries were ignored upstream
         if (args.verbose) std::cout << "Dereddening Fourier series\n";
         rednoise.deredden(d_fseries);
     }
@@ -171,6 +172,20 @@ void run_search_and_find_candidates(DeviceTimeSeries<float>& d_tim_resampled,
     if (args.verbose) std::cout << "Finding peaks\n";
     cand_finder.find_candidates(d_pspec, trial_cands);
     cand_finder.find_candidates(sums, trial_cands);
+    if (args.coherent) {
+        // coherent re-scoring of every peak while this DM / acc / orbital-template spectrum is on the GPU
+        static thread_local CoherentRescorer coh_rescorer(args.coh_nharms, 1.0f);
+        coh_rescorer.rescore(d_fseries, trial_cands.cands);
+        if (args.min_coh_snr > 0) {
+            std::vector<Candidate> kept;
+            kept.reserve(trial_cands.cands.size());
+            for (size_t q = 0; q < trial_cands.cands.size(); q++)
+                if (trial_cands.cands[q].coh_snr >= args.min_coh_snr) kept.push_back(trial_cands.cands[q]);
+            trial_cands.cands.swap(kept);
+        }
+        if (args.rank_by_coherent)
+            for (size_t q = 0; q < trial_cands.cands.size(); q++) trial_cands.cands[q].sigma = trial_cands.cands[q].coh_snr;
+    }
     if (args.verbose) std::cout << "Distilling harmonics\n";
     output_cands.append(harm_finder.distill(trial_cands.cands));
 }
@@ -477,6 +492,7 @@ public:
     Dereddener rednoise(size/2+1);
     SpectrumFormer former;
     PeakFinder cand_finder(args.min_snr,args.min_freq,args.max_freq,size);
+    cand_finder.set_sigma_options(args.min_sigma, args.rank_by_sigma, args.sigma_trials);
     HarmonicSums<float> sums(d_pspec,args.nharmonics);
     HarmonicFolder harm_folder(sums, args.single_precision_harmonic_sums);
     HarmonicDistiller harm_finder(args.freq_tol,args.max_harm,false);

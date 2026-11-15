@@ -44,6 +44,16 @@ private:
       return false;
   }
   
+  inline float max_lowdm_snr(Candidate& cand, float dm_max){
+    float m = 0.0;
+    for (int ii=0;ii<cand.assoc.size();ii++){
+      if (cand.assoc[ii].dm < dm_max && cand.assoc[ii].snr > m) m = cand.assoc[ii].snr;
+      float sub = max_lowdm_snr(cand.assoc[ii], dm_max);
+      if (sub > m) m = sub;
+    }
+    return m;
+  }
+
   inline void delta_dm_ratio(Candidate& cand){
     int inside_count = 1;
     int total_count = 1;
@@ -78,6 +88,7 @@ public:
     cand.is_physical = has_physical_period(cand);
     cand.is_adjacent = has_adjacency(cand);
     delta_dm_ratio(cand);
+    cand.eta_fft = (cand.dm < 3.0) ? 1.0 : max_lowdm_snr(cand, 3.0) / cand.snr;
   }
 
   void score_all(std::vector<Candidate>& cands){

@@ -7,6 +7,7 @@
 #include "utils/utils.hpp"
 #include <cmath>
 #include <algorithm>
+#include "utils/sigma_table.hpp"
 
 class PeakFinder {
 private:
@@ -20,6 +21,10 @@ private:
   std::vector<int> peakidxs;
   std::vector<float> peaksnrs;
   std::vector<float> peakfreqs;
+  std::vector<float> peaksigmas;
+  float min_sigma;      // <=0: disabled (use raw threshold only)
+  bool rank_by_sigma;
+  bool sigma_trials;
   thrust::device_vector<int> d_idxs;
   thrust::device_vector<float> d_snrs;
   cached_allocator allocator;
@@ -58,15 +63,26 @@ private:
 public:
   PeakFinder(float threshold, float min_freq, float max_freq, unsigned int size, int min_gap=30)
     :threshold(threshold), min_freq(min_freq), 
-     max_freq(max_freq),min_gap(min_gap),max_cands(100000)
+     max_freq(max_freq),min_gap(min_gap),max_cands(100000),
+     min_sigma(0.0),rank_by_sigma(false),sigma_trials(false)
   {
     idxs.resize(max_cands);
     snrs.resize(max_cands);
     peakidxs.resize(max_cands);
     peaksnrs.resize(max_cands);
     peakfreqs.resize(max_cands);
+    peaksigmas.resize(max_cands);
     d_idxs.resize(size);
     d_snrs.resize(size);
+  }
+
+  void set_sigma_options(float min_sigma_, bool rank_by_sigma_, bool sigma_trials_){
+    min_sigma = min_sigma_; rank_by_sigma = rank_by_sigma_; sigma_trials = sigma_trials_;
+  }
+
+  float level_threshold(int nh){
+    if (min_sigma <= 0) return threshold;
+    return std::max(threshold, SigmaTable::snr_for_sigma(min_sigma, nh, sigma_trials));
   }
 
   void find_candidates(HarmonicSums<float>& sums, SpectrumCandidates& cands){
@@ -83,13 +99,14 @@ public:
     int start_idx = (int)(orig_size*(min_freq/nyquist)*pow(2.0,nh));
     int count = device_find_peaks(std::min(size,max_bin),
                                   start_idx, pspec.get_data(),
-                                  threshold, &idxs[0], &snrs[0],
+                                  level_threshold(nh), &idxs[0], &snrs[0],
 				  d_idxs,d_snrs,allocator);
     int npeaks = identify_unique_peaks(count);
     float factor = 1.0/size*nyquist/pow(2.0,(float)nh);
     for (int ii=0;ii<npeaks;ii++){
       peakfreqs[ii] = peakidxs[ii]*factor;
+      peaksigmas[ii] = rank_by_sigma ? SigmaTable::sigma(peaksnrs[ii], nh, sigma_trials) : peaksnrs[ii];
     }
-    cands.append(&peaksnrs[0],&peakfreqs[0],nh,npeaks);
+    cands.append(&peaksnrs[0],&peaksigmas[0],&peakfreqs[0],nh,npeaks);
   }
 };

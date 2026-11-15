@@ -9,7 +9,7 @@
 
 struct snr_less_than {
   bool operator()(const Candidate& x, const Candidate& y){
-    return (x.snr>y.snr);
+    return (x.sigma>y.sigma);
   }
 };
 

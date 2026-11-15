@@ -95,6 +95,43 @@ void harmonic_sum_kernel(float *d_idata, float **d_odata,
 	  val += d_idata[(int) (idx * 0.96875 + 0.5)];
 	  d_odata[4][idx] = val*rsqrt(32.0);
 	}
+
+      if (nharms>5)
+	{
+	  val += d_idata[(int) (idx * 0.015625000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.046875000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.078125000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.109375000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.140625000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.171875000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.203125000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.234375000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.265625000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.296875000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.328125000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.359375000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.390625000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.421875000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.453125000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.484375000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.515625000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.546875000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.578125000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.609375000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.640625000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.671875000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.703125000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.734375000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.765625000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.796875000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.828125000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.859375000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.890625000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.921875000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.953125000 + 0.5)];
+	  val += d_idata[(int) (idx * 0.984375000 + 0.5)];
+	  d_odata[5][idx] = val*0.125;
+	}
     }
   return;
 }
@@ -162,6 +199,43 @@ void harmonic_sum_kernel_single_precision(float *d_idata, float **d_odata,
       val += d_idata[__float2int_rn(idx * 0.90625f)];
       val += d_idata[__float2int_rn(idx * 0.96875f)];
       d_odata[4][idx] = val * 0.17677669529663687f;
+    }
+
+    if (nharms>5)
+    {
+      val += d_idata[(int) (idx * 0.015625000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.046875000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.078125000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.109375000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.140625000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.171875000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.203125000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.234375000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.265625000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.296875000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.328125000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.359375000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.390625000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.421875000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.453125000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.484375000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.515625000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.546875000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.578125000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.609375000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.640625000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.671875000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.703125000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.734375000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.765625000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.796875000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.828125000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.859375000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.890625000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.921875000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.953125000f + 0.5f)];
+      val += d_idata[(int) (idx * 0.984375000f + 0.5f)];
+      d_odata[5][idx] = val * 0.125f;
     }
     }
   return;
@@ -1714,6 +1788,111 @@ template void device_conversion<unsigned int,float>(unsigned int*, float*, unsig
 template void device_conversion<unsigned char, double>(unsigned char*, double*, unsigned int, unsigned int, unsigned int);
 template void device_conversion<float, float>(float*, float*, unsigned int, unsigned int, unsigned int);
 
+//------------------ coherent harmonic re-scoring ("Fourier-domain folding") -------------------//
+// After Ransom's coherent harmonic summing (CoherentSearch.jl / PRESTO coherentsearch).
+// For each candidate fundamental r0 (Fourier bins): for r in r0 +- search_bins (step 1/(2H)) interpolate the complex
+// amplitudes of harmonics h=1..Hc (16-tap sinc, Ransom+2002 eq 30, z=0), build the 2H-bin coherent profile
+// P_j = sum_h 2 Re(a_h e^{2 pi i h j / 2H}) and take the best boxcar S/N (exact noise variance for unit-power a_h).
+#define COH_MAXH 64
+#define COH_NW 9
+__constant__ int c_coh_widths[COH_NW] = {1, 2, 3, 4, 6, 9, 13, 19, 28};
 
+__global__ void coherent_rescore_kernel(const cufftComplex* __restrict__ X, long nbins, float norm,
+                                        const double* __restrict__ r0s, int ncand, int H,
+                                        float search_bins, float* __restrict__ out)
+{
+  int c = blockIdx.x;
+  if (c >= ncand) return;
+  double r0 = r0s[c];
+  int n = 2 * H;
+  int Hc = (int) floor((double)(nbins - 20) / (r0 + search_bins));
+  if (Hc > H) Hc = H;
+  __shared__ float s_cos[2 * COH_MAXH], s_sin[2 * COH_MAXH];
+  __shared__ float s_sig[COH_NW];
+  __shared__ float s_best[256];
+  for (int j = threadIdx.x; j < n; j += blockDim.x) {
+    float ang = 2.0f * (float) M_PI * j / n;
+    s_cos[j] = cosf(ang); s_sin[j] = sinf(ang);
+  }
+  __syncthreads();
+  if (threadIdx.x < COH_NW) {
+    int w = c_coh_widths[threadIdx.x];
+    double v = 0;
+    for (int h = 1; h <= Hc; h++) {
+      double re = 0, im = 0;
+      for (int i = 0; i < w; i++) { int k = (h * i) % n; re += s_cos[k]; im += s_sin[k]; }
+      v += 2.0 * (re * re + im * im);
+    }
+    s_sig[threadIdx.x] = (v > 0) ? (float) sqrt(v) : 1e30f;
+  }
+  __syncthreads();
+  float best = -1e30f;
+  if (Hc >= 1) {
+    double step = 1.0 / n;
+    int nr = (int) (2.0 * search_bins / step) + 1;
+    float are[COH_MAXH], aim[COH_MAXH], prof[2 * COH_MAXH];
+    for (int t = threadIdx.x; t < nr; t += blockDim.x) {
+      double r = r0 - search_bins + t * step;
+      for (int h = 1; h <= Hc; h++) {
+        double rh = (double) h * r;
+        long k0 = (long) floor(rh);
+        float fr = (float) (rh - (double) k0);
+        float sre = 0.f, sim = 0.f;
+        for (int m = -7; m <= 8; m++) {
+          long k = k0 + m;
+          if (k < 1 || k >= nbins) continue;
+          float d = fr - (float) m;                       // r - k
+          float sw, cw; sincospif(d, &sw, &cw);
+          float snc = (fabsf(d) < 1e-6f) ? 1.0f : sw / ((float) M_PI * d);
+          float wre = cw * snc, wim = -sw * snc;          // e^{-i pi d} sinc(d)
+          cufftComplex x = X[k];
+          sre += x.x * wre - x.y * wim;
+          sim += x.x * wim + x.y * wre;
+        }
+        are[h - 1] = sre * norm; aim[h - 1] = sim * norm;
+      }
+      for (int j = 0; j < n; j++) {
+        float s = 0.f;
+        for (int h = 1; h <= Hc; h++) { int k = (h * j) % n; s += are[h - 1] * s_cos[k] - aim[h - 1] * s_sin[k]; }
+        prof[j] = 2.f * s;
+      }
+      for (int wi = 0; wi < COH_NW; wi++) {
+        int w = c_coh_widths[wi];
+        if (w >= n) break;
+        float run = 0.f;
+        for (int i = 0; i < w; i++) run += prof[i];
+        float mx = run;
+        for (int j = 1; j < n; j++) { run += prof[(j + w - 1) % n] - prof[j - 1]; if (run > mx) mx = run; }
+        float snr = mx / s_sig[wi];
+        if (snr > best) best = snr;
+      }
+    }
+  }
+  s_best[threadIdx.x] = best;
+  __syncthreads();
+  for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+    if (threadIdx.x < s) s_best[threadIdx.x] = fmaxf(s_best[threadIdx.x], s_best[threadIdx.x + s]);
+    __syncthreads();
+  }
+  if (threadIdx.x == 0) out[c] = s_best[0];
+}
 
+struct cplx_power_functor {
+  __host__ __device__ float operator()(const cufftComplex& x) const { return x.x * x.x + x.y * x.y; }
+};
 
+float device_mean_power(cufftComplex* d_x, size_t first, size_t n)
+{
+  thrust::device_ptr<cufftComplex> p(d_x);
+  double s = thrust::transform_reduce(p + first, p + n, cplx_power_functor(), 0.0, thrust::plus<double>());
+  return (float) (s / (double) (n - first));
+}
+
+void device_coherent_rescore(const cufftComplex* d_X, long nbins, float norm, const double* d_r0s, int ncand,
+                             int H, float search_bins, float* d_out)
+{
+  if (ncand <= 0) return;
+  if (H > COH_MAXH) H = COH_MAXH;
+  coherent_rescore_kernel<<<ncand, 128>>>(d_X, nbins, norm, d_r0s, ncand, H, search_bins, d_out);
+  ErrorChecker::check_cuda_error("Error from device_coherent_rescore");
+}

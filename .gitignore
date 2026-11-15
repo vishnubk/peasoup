@@ -19,3 +19,4 @@ obj/
 *.a
 **/.bdm.db
 .vscode/
+bin_v4/

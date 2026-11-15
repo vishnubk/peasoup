@@ -36,6 +36,9 @@ public:
   float snr;
   float freq;
   float folded_snr;
+  float sigma;      // calibrated per-level significance (== snr unless --rank_by_sigma)
+  float coh_snr;    // coherent re-score (--coherent)
+  float eta_fft;    // S/N of DM<3 association / snr
   double opt_period;
   bool is_adjacent;
   bool is_physical;
@@ -62,21 +65,21 @@ public:
   Candidate(float dm, int dm_idx, float acc, float jerk, double n, double a1, double phi, double omega, double ecc, int nh, float snr, float freq)
     :dm(dm),dm_idx(dm_idx),acc(acc),jerk(jerk),
      n(n),a1(a1),phi(phi),omega(omega),ecc(ecc),nh(nh),
-     snr(snr),folded_snr(0.0),freq(freq),opt_period(0.0),
+     snr(snr),folded_snr(0.0),sigma(snr),coh_snr(0.0),eta_fft(0.0),freq(freq),opt_period(0.0),
      is_adjacent(false),is_physical(false),
      ddm_count_ratio(0.0),ddm_snr_ratio(0.0),nints(0),nbins(0){}
   
   Candidate(float dm, int dm_idx, float acc, float jerk, double n, double a1, double phi, double omega, double ecc, int nh, float snr, float folded_snr, float freq)
     :dm(dm),dm_idx(dm_idx),acc(acc),jerk(jerk),n(n),a1(a1),
      phi(phi),omega(omega),ecc(ecc),nh(nh),snr(snr),
-     folded_snr(folded_snr),freq(freq),opt_period(0.0),
+     folded_snr(folded_snr),sigma(snr),coh_snr(0.0),eta_fft(0.0),freq(freq),opt_period(0.0),
      is_adjacent(false),is_physical(false),
      ddm_count_ratio(0.0),ddm_snr_ratio(0.0),nints(0),nbins(0){}
 
   Candidate()
     :dm(0.0),dm_idx(0.0),acc(0.0),jerk(0.0),n(0.0),a1(0.0),
      phi(0.0),omega(0.0),ecc(0.0),nh(0.0),snr(0.0),
-     folded_snr(0.0),freq(0.0),opt_period(0.0),
+     folded_snr(0.0),sigma(0.0),coh_snr(0.0),eta_fft(0.0),freq(0.0),opt_period(0.0),
      is_adjacent(false),is_physical(false),
      ddm_count_ratio(0.0),ddm_snr_ratio(0.0),nints(0),nbins(0){}
 
@@ -195,6 +198,16 @@ public:
     for (int i = 0; i < size; i++) {
       cands.push_back(Candidate(dm, dm_idx, acc, jerk, n, a1, phi, omega, ecc,
                                 nh, snrs[i], freqs[i]));
+    }
+  }
+
+  // sigma-aware append (xml_candidate_study): sigmas[i] is used for ranking/distilling
+  void append(float* snrs, float* sigmas, float* freqs, int nh, int size) {
+    cands.reserve(cands.size() + size);
+    for (int i = 0; i < size; i++) {
+      Candidate cnd(dm, dm_idx, acc, jerk, n, a1, phi, omega, ecc, nh, snrs[i], freqs[i]);
+      cnd.sigma = sigmas[i];
+      cands.push_back(cnd);
     }
   }
 };

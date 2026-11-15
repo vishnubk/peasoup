@@ -43,6 +43,14 @@ struct CmdLineOptions {
   bool no_deredden;
   bool exact_resampler;
   std::string keplerian_tb_file;
+  // xml_candidate_study additions
+  float min_sigma;
+  bool rank_by_sigma;
+  bool sigma_trials;
+  bool coherent;
+  int coh_nharms;
+  bool rank_by_coherent;
+  float min_coh_snr;
 
 };
 
@@ -214,6 +222,16 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
         "dump dedispersed time series to this directory",
         false, "", "string",cmd);
 
+      TCLAP::ValueArg<float> arg_min_sigma("", "min_sigma",
+                                           "Per-harmonic-level threshold at equal false-alarm probability (Gaussian-equivalent sigma; <=0 disables). Effective threshold = max(min_snr, snr_L(min_sigma))",
+                                           false, 0.0, "float", cmd);
+      TCLAP::SwitchArg arg_rank_by_sigma("", "rank_by_sigma", "Rank/distill/limit candidates by calibrated sigma instead of raw snr", cmd);
+      TCLAP::SwitchArg arg_sigma_trials("", "sigma_trials", "Include the 2^nh trials factor of each harmonic level in sigma", cmd);
+      TCLAP::SwitchArg arg_coherent("", "coherent", "Coherently re-score every spectrum peak (Fourier-domain fold, writes coh_snr)", cmd);
+      TCLAP::ValueArg<int> arg_coh_nharms("", "coh_nharms", "Harmonics summed coherently (<=64)", false, 60, "int", cmd);
+      TCLAP::SwitchArg arg_rank_by_coherent("", "rank_by_coherent", "Rank/distill/limit candidates by coherent S/N (implies --coherent)", cmd);
+      TCLAP::ValueArg<float> arg_min_coh_snr("", "min_coh_snr", "Drop peaks whose coherent S/N is below this (implies --coherent; 0 = keep all)", false, 0.0, "float", cmd);
+
       TCLAP::SwitchArg arg_no_search("", "nosearch", "Do not search while dumping timeseries, no effect otherwise", cmd);
       TCLAP::SwitchArg arg_distill_circular_orbit_cands("", "distill_circular_orbit_cands", "Distill candidates from circular orbit searches", cmd);
       TCLAP::SwitchArg arg_single_precision_harmonic_sums("", "single_precision_harmonic_sums", "Perform harmonic sums with single precision instead of double.", cmd);
@@ -266,6 +284,13 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       args.no_deredden = arg_no_deredden.getValue();
       args.exact_resampler   = arg_exact_resampler.getValue();
       args.keplerian_tb_file = arg_keplerian_template_bank_filename.getValue();
+      args.min_sigma         = arg_min_sigma.getValue();
+      args.rank_by_sigma     = arg_rank_by_sigma.getValue();
+      args.sigma_trials      = arg_sigma_trials.getValue();
+      args.coh_nharms        = arg_coh_nharms.getValue();
+      args.rank_by_coherent  = arg_rank_by_coherent.getValue();
+      args.min_coh_snr       = arg_min_coh_snr.getValue();
+      args.coherent          = arg_coherent.getValue() || args.rank_by_coherent || args.min_coh_snr > 0;
 
 
     }catch (TCLAP::ArgException &e) {
