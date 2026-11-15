@@ -227,9 +227,9 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
                                            false, 0.0, "float", cmd);
       TCLAP::SwitchArg arg_rank_by_sigma("", "rank_by_sigma", "Rank/distill/limit candidates by calibrated sigma instead of raw snr", cmd);
       TCLAP::SwitchArg arg_sigma_trials("", "sigma_trials", "Include the 2^nh trials factor of each harmonic level in sigma", cmd);
-      TCLAP::SwitchArg arg_coherent("", "coherent", "Coherently re-score every spectrum peak (Fourier-domain fold, writes coh_snr)", cmd);
+      TCLAP::SwitchArg arg_coherent("", "coherent", "Coherently re-score every spectrum peak (Fourier-domain fold). Distillation stays stock (by snr), so the snr candidate list is unchanged; writes coh_snr (of the kept candidate) and coh_snr_best + coh_best_period/dm/acc/nh (best coherent S/N among all of its distilled duplicates). Recommended: select on snr as before and additionally fold high coh_snr_best.", cmd);
       TCLAP::ValueArg<int> arg_coh_nharms("", "coh_nharms", "Harmonics summed coherently (<=64)", false, 60, "int", cmd);
-      TCLAP::SwitchArg arg_rank_by_coherent("", "rank_by_coherent", "Rank/distill/limit candidates by coherent S/N (implies --coherent)", cmd);
+      TCLAP::SwitchArg arg_rank_by_coherent("", "rank_by_coherent", "Rank/distill/limit candidates by coherent S/N (implies --coherent). NOTE: changes which duplicate is kept, so the snr candidate list differs from stock; prefer --coherent + coh_snr_best for purely additive use", cmd);
       TCLAP::ValueArg<float> arg_min_coh_snr("", "min_coh_snr", "Drop peaks whose coherent S/N is below this (implies --coherent; 0 = keep all)", false, 0.0, "float", cmd);
 
       TCLAP::SwitchArg arg_no_search("", "nosearch", "Do not search while dumping timeseries, no effect otherwise", cmd);

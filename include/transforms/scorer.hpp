@@ -84,11 +84,24 @@ public:
     tdm_band_partial = 4150.0*(1.0/std::pow(fbottom,2) - 1.0/std::pow(ftop,2));
   }
 
+  // member of the association tree (candidate itself + all distilled duplicates) with the highest coh_snr
+  static void best_coh_member(const Candidate& c, const Candidate*& best){
+    if (best == nullptr || c.coh_snr > best->coh_snr) best = &c;
+    for (size_t ii=0; ii<c.assoc.size(); ii++) best_coh_member(c.assoc[ii], best);
+  }
+
   void score(Candidate& cand){
     cand.is_physical = has_physical_period(cand);
     cand.is_adjacent = has_adjacency(cand);
     delta_dm_ratio(cand);
     cand.eta_fft = (cand.dm < 3.0) ? 1.0 : max_lowdm_snr(cand, 3.0) / cand.snr;
+    const Candidate* b = nullptr;
+    best_coh_member(cand, b);
+    // copy first: b may point at cand itself
+    float bs = b->coh_snr, bf = b->freq, bd = b->dm, ba = b->acc; int bn = b->nh;
+    double bnn = b->n, ba1 = b->a1, bphi = b->phi, bom = b->omega, bec = b->ecc;
+    cand.coh_snr_best = bs; cand.coh_best_freq = bf; cand.coh_best_dm = bd; cand.coh_best_acc = ba; cand.coh_best_nh = bn;
+    cand.coh_best_n = bnn; cand.coh_best_a1 = ba1; cand.coh_best_phi = bphi; cand.coh_best_omega = bom; cand.coh_best_ecc = bec;
   }
 
   void score_all(std::vector<Candidate>& cands){

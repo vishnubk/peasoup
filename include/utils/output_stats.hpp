@@ -262,6 +262,20 @@ public:
         cand.append(XML::Element("sigma", cand_ref.sigma));
         cand.append(XML::Element("coh_snr", cand_ref.coh_snr));
         cand.append(XML::Element("eta_fft", cand_ref.eta_fft));
+        {   // family-best coherent member (see Candidate::coh_snr_best)
+            double bpb = (cand_ref.coh_best_n > 0) ? TWO_PI / (cand_ref.coh_best_n * 86400.0) : 0.0;
+            double bphin = (cand_ref.coh_best_phi > 0.0) ? (cand_ref.coh_best_phi / TWO_PI) : 0.0;
+            cand.append(XML::Element("coh_snr_best", cand_ref.coh_snr_best));
+            cand.append(XML::Element("coh_best_period", cand_ref.coh_best_freq > 0 ? 1.0 / cand_ref.coh_best_freq : 0.0));
+            cand.append(XML::Element("coh_best_dm", cand_ref.coh_best_dm));
+            cand.append(XML::Element("coh_best_acc", cand_ref.coh_best_acc));
+            cand.append(XML::Element("coh_best_nh", cand_ref.coh_best_nh));
+            cand.append(XML::Element("coh_best_pb", bpb));
+            cand.append(XML::Element("coh_best_a1", cand_ref.coh_best_a1));
+            cand.append(XML::Element("coh_best_t0", (bpb > 0.0) ? f.get_segment_pepoch_template_bank() + bphin * bpb : 0.0));
+            cand.append(XML::Element("coh_best_omega", (cand_ref.coh_best_omega > 0.0) ? cand_ref.coh_best_omega * RAD2DEG : 0.0));
+            cand.append(XML::Element("coh_best_ecc", cand_ref.coh_best_ecc));
+        }
         cand.append(XML::Element("folded_snr", cand_ref.folded_snr));
         cand.append(XML::Element("is_adjacent", cand_ref.is_adjacent));
         cand.append(XML::Element("is_physical", cand_ref.is_physical));
@@ -290,6 +304,11 @@ public:
       cand.append(XML::Element("sigma",candidates[ii].sigma));
       cand.append(XML::Element("coh_snr",candidates[ii].coh_snr));
       cand.append(XML::Element("eta_fft",candidates[ii].eta_fft));
+      cand.append(XML::Element("coh_snr_best",candidates[ii].coh_snr_best));
+      cand.append(XML::Element("coh_best_period",candidates[ii].coh_best_freq > 0 ? 1.0/candidates[ii].coh_best_freq : 0.0));
+      cand.append(XML::Element("coh_best_dm",candidates[ii].coh_best_dm));
+      cand.append(XML::Element("coh_best_acc",candidates[ii].coh_best_acc));
+      cand.append(XML::Element("coh_best_nh",candidates[ii].coh_best_nh));
       cand.append(XML::Element("folded_snr",candidates[ii].folded_snr));
       cand.append(XML::Element("is_adjacent",candidates[ii].is_adjacent));
       cand.append(XML::Element("is_physical",candidates[ii].is_physical));
