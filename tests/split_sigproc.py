@@ -11,6 +11,10 @@
         integer path, and writes them in the smallest of 8/16/32 bits that holds N*(2^nbits - 1). Input 1, 2, 4, 8
         or 16 bits (sub-byte samples unpacked LSB-first, as SIGPROC writes them). Needs numpy.
 
+    split_sigproc.py flip IN.fil OUT.fil
+        Reverses the channel order (8- or 16-bit) and rewrites fch1/foff to match, so a file stored high to low becomes
+        one stored low to high (foff > 0) with the same data. Needs numpy.
+
 Only the standard library is needed for `split` (data are copied in 64 MB chunks, never loaded whole).
 """
 import argparse
@@ -126,6 +130,28 @@ def cmd_downsample(args):
     print(f'{args.outfile}: {nout} samples, {out_nbits}-bit, tsamp {keys["tsamp"][2] * N}')
 
 
+def cmd_flip(args):
+    import numpy as np
+    header, keys = read_header(args.infile)
+    nchans, nbits = keys['nchans'][2], keys['nbits'][2]
+    if nbits not in (8, 16):
+        sys.exit('flip supports 8- and 16-bit input')
+    fch1, foff = keys['fch1'][2], keys['foff'][2]
+    dt = np.uint8 if nbits == 8 else np.dtype('<u2')
+    bps = nchans * nbits // 8
+    nsamp = (os.path.getsize(args.infile) - len(header)) // bps
+    h = patched(header, keys, fch1=fch1 + (nchans - 1) * foff, foff=-foff)
+    block = max(1, CHUNK // bps)
+    with open(args.infile, 'rb') as src, open(args.outfile, 'wb') as dst:
+        dst.write(h)
+        src.seek(len(header))
+        for s in range(0, nsamp, block):
+            k = min(block, nsamp - s)
+            x = np.frombuffer(src.read(k * bps), dtype=dt).reshape(k, nchans)
+            dst.write(np.ascontiguousarray(x[:, ::-1]).tobytes())
+    print(f'{args.outfile}: {nsamp} samples, fch1 {fch1 + (nchans - 1) * foff}, foff {-foff}')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -138,8 +164,11 @@ def main():
     d.add_argument('infile')
     d.add_argument('outfile')
     d.add_argument('--factor', type=int, required=True)
+    f = sub.add_parser('flip')
+    f.add_argument('infile')
+    f.add_argument('outfile')
     args = ap.parse_args()
-    (cmd_split if args.cmd == 'split' else cmd_downsample)(args)
+    {'split': cmd_split, 'downsample': cmd_downsample, 'flip': cmd_flip}[args.cmd](args)
 
 
 if __name__ == '__main__':
