@@ -80,16 +80,25 @@ def write_psrfits(path, data_rows, *, nbits, nchan, npol, nsblk, tbin, freqs, wt
                   telescope='MeerKAT'):
     """Write a PSRFITS search-mode file with astropy.
 
-    data_rows: list (one per row) of packed DATA bytes, each nsblk*npol*nchan*nbits/8 long, in PSRFITS order
-               (sample, pol, chan), MSB-first for sub-byte data.
+    data_rows: list (one per row), in PSRFITS order (sample, pol, chan): for nbits <= 8 the packed DATA bytes
+               (nsblk*npol*nchan*nbits/8 long, MSB-first for sub-byte data), written as a 'B' column; for nbits 16
+               an int16 array ('I' column); for nbits 32 a float32 array ('E' column).
     freqs/wts: (nrows, nchan); scl/offs: (nrows, npol*nchan).
     offs_sub:  per-row OFFS_SUB; default (NSUBOFFS + row + 0.5) * nsblk * tbin.
     """
     from astropy.io import fits
 
     nrows = len(data_rows)
-    nbytes = nsblk * npol * nchan * nbits // 8
-    assert all(len(r) == nbytes for r in data_rows)
+    nelem = nsblk * npol * nchan
+    if nbits <= 8:
+        nbytes = nelem * nbits // 8
+        assert all(len(r) == nbytes for r in data_rows)
+        data_fmt, data_arr = f'{nbytes}B', np.frombuffer(b''.join(data_rows), dtype=np.uint8).reshape(nrows, nbytes)
+    else:
+        dt, code = (np.int16, 'I') if nbits == 16 else (np.float32, 'E')
+        data_arr = np.stack([np.asarray(r, dtype=dt).ravel() for r in data_rows])
+        assert data_arr.shape == (nrows, nelem)
+        data_fmt = f'{nelem}{code}'
     if zero_off is None:
         zero_off = 0.0 if signint else (2 ** nbits - 1) / 2.0
     if offs_sub is None:
@@ -111,8 +120,7 @@ def write_psrfits(path, data_rows, *, nbits, nchan, npol, nsblk, tbin, freqs, wt
         fits.Column(name='DAT_WTS', format=f'{nchan}E', array=np.asarray(wts, dtype=np.float32)),
         fits.Column(name='DAT_OFFS', format=f'{nchan * npol}E', array=np.asarray(offs, dtype=np.float32)),
         fits.Column(name='DAT_SCL', format=f'{nchan * npol}E', array=np.asarray(scl, dtype=np.float32)),
-        fits.Column(name='DATA', format=f'{nbytes}B',
-                    array=np.frombuffer(b''.join(data_rows), dtype=np.uint8).reshape(nrows, nbytes)),
+        fits.Column(name='DATA', format=data_fmt, array=data_arr),
     ]
     sub = fits.BinTableHDU.from_columns(cols, name='SUBINT')
     sh = sub.header
@@ -191,6 +199,119 @@ def sig_badmagic(outdir):
     """Neither SIGPROC (int32 12 + HEADER_START) nor FITS (SIMPLE  =): sniff_format must throw."""
     with open(os.path.join(outdir, 'sig_badmagic.bin'), 'wb') as f:
         f.write(b'NOT_A_HEADER' + bytes(range(64)))
+
+
+# ----------------------------------------------------------------------------------------------- Task 3: PSRFITS
+PF_NCHAN, PF_NSBLK, PF_NROWS, PF_TBIN, PF_DF = 16, 8, 3, 1e-4, 1.0
+PF_IMJD, PF_SMJD, PF_OFFS = 60000, 4321, 0.123456789
+PF_READ_START, PF_READ_N = 5, 6     # crosses the row-0 / row-1 boundary
+
+
+def _pf_expected(raw, zero_off, scl, offs, wts, pol_type, ascending, start, n):
+    """((raw - |ZERO_OFF|) * DAT_SCL + DAT_OFFS) * DAT_WTS per row, pols combined by POL_TYPE, descending freq."""
+    nrows, nsblk, npol, nchan = raw.shape
+    v = raw.astype(np.float64) - abs(zero_off)
+    v = (v * scl.reshape(nrows, 1, npol, nchan) + offs.reshape(nrows, 1, npol, nchan)) * wts.reshape(nrows, 1, 1, nchan)
+    v = v[:, :, 0, :] + v[:, :, 1, :] if pol_type.startswith('AABB') else v[:, :, 0, :]
+    v = v.reshape(nrows * nsblk, nchan)
+    if ascending:
+        v = v[:, ::-1]
+    return v[start:start + n]
+
+
+def _pf_fixture(outdir, name, *, nbits, npol, pol_type, seed, ascending=True, signint=0, zero_off=None, nstot=None,
+                nsuboffs=0, offs_sub=None, obsbw_factor=1.0, zero_weight_chans=(), variants=False, chan_dm=0.0):
+    """PSRFITS file of PF_NROWS rows x PF_NSBLK samples x npol x PF_NCHAN channels with per-row, per-pol scales and
+    offsets. .expected = read_float(PF_READ_START, PF_READ_N) (float32, descending); with variants=True also
+    NAME.noscales/.nooffsets/.noweights.expected."""
+    rng = np.random.default_rng(seed)
+    nrows, nsblk, nchan = PF_NROWS, PF_NSBLK, PF_NCHAN
+    shape = (nrows, nsblk, npol, nchan)
+    if nbits == 32:
+        raw = rng.normal(0.0, 5.0, shape).astype(np.float32)
+    elif nbits == 16:
+        raw = rng.integers(-3000, 3000, shape).astype(np.int16)
+    elif signint:
+        raw = rng.integers(-128, 128, shape).astype(np.int8)
+    else:
+        raw = rng.integers(0, 2 ** nbits, shape)
+    if zero_off is None:
+        zero_off = 0.0 if (signint or nbits >= 16) else (2 ** nbits - 1) / 2.0
+    f = 1000.0 + PF_DF * np.arange(nchan)
+    if not ascending:
+        f = f[::-1]
+    freqs = np.tile(f, (nrows, 1))
+    scl = rng.uniform(0.5, 2.0, (nrows, npol * nchan)).astype(np.float32).astype(np.float64)
+    offs = rng.uniform(-3.0, 3.0, (nrows, npol * nchan)).astype(np.float32).astype(np.float64)
+    wts = np.ones((nrows, nchan))
+    for c in zero_weight_chans:
+        wts[:, c] = 0.0
+    if zero_weight_chans:
+        wts[1, 9] = 0.5
+    if nbits <= 8:
+        rows = [pack_bits(raw[r].ravel().astype(np.int64) & ((1 << nbits) - 1), nbits, msb_first=True)
+                for r in range(nrows)]
+    else:
+        rows = [raw[r].ravel() for r in range(nrows)]
+    obsbw = obsbw_factor * nchan * PF_DF * (1 if ascending else -1)
+    path = os.path.join(outdir, name)
+    write_psrfits(path, rows, nbits=nbits, nchan=nchan, npol=npol, nsblk=nsblk, tbin=PF_TBIN, freqs=freqs, wts=wts,
+                  scl=scl, offs=offs, pol_type=pol_type, zero_off=zero_off, signint=signint, nstot=nstot,
+                  nsuboffs=nsuboffs, offs_sub=offs_sub, stt_imjd=PF_IMJD, stt_smjd=PF_SMJD, stt_offs=PF_OFFS,
+                  obsbw=obsbw, chan_dm=chan_dm, src_name='J0514-4002A')
+    args = (pol_type, ascending, PF_READ_START, PF_READ_N)
+    write_expected(path + '.expected', _pf_expected(raw, zero_off, scl, offs, wts, *args), '<f4')
+    if variants:
+        write_expected(path + '.noscales.expected', _pf_expected(raw, zero_off, np.ones_like(scl), offs, wts, *args), '<f4')
+        write_expected(path + '.nooffsets.expected', _pf_expected(raw, zero_off, scl, np.zeros_like(offs), wts, *args), '<f4')
+        write_expected(path + '.noweights.expected', _pf_expected(raw, zero_off, scl, offs, np.ones_like(wts), *args), '<f4')
+    offs_sub0 = offs_sub[0] if offs_sub is not None else (nsuboffs + 0.5) * nsblk * PF_TBIN
+    write_json(path + '.json', dict(
+        nchans=nchan, nbits=nbits, npol=npol, tsamp=PF_TBIN,
+        tstart_mjd=PF_IMJD + (PF_SMJD + PF_OFFS) / 86400.0 + nsuboffs * nsblk * PF_TBIN / 86400.0,
+        nsamples=nstot if nstot else nrows * nsblk, fch1=float(f.max()), foff=-PF_DF, source_name='J0514-4002A',
+        telescope_id=64, src_raj=51406.76, src_dej=-400247.6, chan_dm=chan_dm, read_start=PF_READ_START,
+        read_n=PF_READ_N, obsbw_warning=int(obsbw_factor != 1.0),
+        offs_sub_warning=int(abs(offs_sub0 - 0.5 * nsblk * PF_TBIN - nsuboffs * nsblk * PF_TBIN) > 0.5 * PF_TBIN)))
+
+
+@fixture
+def pf_8bit_aabbcrci_asc(outdir):
+    """PTUSE-like: 4 pols, ascending DAT_FREQ, OBSBW half the true bandwidth, channel 5 weight 0, CHAN_DM 52.1."""
+    _pf_fixture(outdir, 'pf_8bit_aabbcrci_asc.sf', nbits=8, npol=4, pol_type='AABBCRCI', seed=301,
+                zero_weight_chans=(5,), variants=True, obsbw_factor=0.5, chan_dm=52.1)
+@fixture
+def pf_8bit_inten(outdir): _pf_fixture(outdir, 'pf_8bit_inten.sf', nbits=8, npol=1, pol_type='INTEN', seed=302)
+@fixture
+def pf_4bit_msb(outdir): _pf_fixture(outdir, 'pf_4bit_msb.sf', nbits=4, npol=2, pol_type='AABB', seed=304)
+@fixture
+def pf_2bit_msb(outdir): _pf_fixture(outdir, 'pf_2bit_msb.sf', nbits=2, npol=1, pol_type='INTEN', seed=303)
+@fixture
+def pf_1bit_msb(outdir): _pf_fixture(outdir, 'pf_1bit_msb.sf', nbits=1, npol=1, pol_type='AA+BB', seed=305)
+@fixture
+def pf_16bit_signed(outdir): _pf_fixture(outdir, 'pf_16bit_signed.sf', nbits=16, npol=2, pol_type='AABB', seed=316)
+@fixture
+def pf_32bit_float(outdir): _pf_fixture(outdir, 'pf_32bit_float.sf', nbits=32, npol=1, pol_type='INTEN', seed=332)
+@fixture
+def pf_8bit_signint(outdir):
+    _pf_fixture(outdir, 'pf_8bit_signint.sf', nbits=8, npol=1, pol_type='INTEN', seed=318, signint=1, zero_off=0.0)
+@fixture
+def pf_iquv(outdir): _pf_fixture(outdir, 'pf_iquv.sf', nbits=8, npol=4, pol_type='IQUV', seed=320)
+@fixture
+def pf_desc_freq(outdir):
+    _pf_fixture(outdir, 'pf_desc_freq.sf', nbits=8, npol=2, pol_type='AABB', seed=321, ascending=False)
+@fixture
+def pf_nstot_partial(outdir):
+    _pf_fixture(outdir, 'pf_nstot_partial.sf', nbits=8, npol=1, pol_type='INTEN', seed=322, nstot=2 * PF_NSBLK + 3)
+@fixture
+def pf_nsuboffs(outdir):
+    _pf_fixture(outdir, 'pf_nsuboffs.sf', nbits=8, npol=1, pol_type='INTEN', seed=323, nsuboffs=3)
+@fixture
+def pf_offs_sub_mismatch(outdir):
+    _pf_fixture(outdir, 'pf_offs_sub_mismatch.sf', nbits=8, npol=1, pol_type='INTEN', seed=324,
+                offs_sub=[(r + 0.5) * PF_NSBLK * PF_TBIN + 5 * PF_TBIN for r in range(PF_NROWS)])
+@fixture
+def pf_bad_poltype(outdir): _pf_fixture(outdir, 'pf_bad_poltype.sf', nbits=8, npol=2, pol_type='XXYY', seed=325)
 
 
 # ----------------------------------------------------------------------------------------------- self-check
