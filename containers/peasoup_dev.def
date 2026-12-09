@@ -1,0 +1,39 @@
+Bootstrap: localimage
+From: @BASE@
+
+# Dev image for feat/psrfits-input. Built by jobs/build_dev_image.sbatch, which fills the @...@ placeholders.
+# Base: a frozen copy of peasoup_coherent_d5c7e55.sif (Ubuntu 22.04, gcc 11.4, CUDA 12.6, dedisp in /usr/local).
+# Adds cfitsio (from the HEASARC source tarball) into /usr/local and the branch build as peasoup_dev.
+# peasoup, peasoup_stock and everything else in the base are left exactly as they are.
+
+%labels
+    Author vishnubk
+    Base @BASE@
+    peasoup_dev_commit @COMMIT@
+    cfitsio @CFITSIO_VER@ (HEASARC source tarball, sha256 @CFITSIO_SHA@), installed in /usr/local
+
+%files
+    @CFITSIO_TGZ@ /software/src/cfitsio.tar.gz
+    @SRC@ /software/peasoup_dev
+
+%post
+    set -e
+    mkdir -p /software/src/cfitsio
+    tar xzf /software/src/cfitsio.tar.gz -C /software/src/cfitsio --strip-components=1
+    cd /software/src/cfitsio
+    ./configure --prefix=/usr/local --disable-curl
+    make -j 4
+    make install
+    ldconfig
+    cd /software/peasoup_dev
+    test "$(git -c safe.directory='*' rev-parse HEAD)" = "@COMMIT@" || echo "WARNING: HEAD mismatch"
+    make -j 8
+    cp bin/peasoup /usr/local/bin/peasoup_dev
+    chmod 755 /usr/local/bin/peasoup_dev
+
+%help
+    peasoup_dev    build of @COMMIT@ (feat/psrfits-input), source + git history in /software/peasoup_dev
+    peasoup        unchanged from the base (sigma_ranking_v3 d5c7e55 coherent build)
+    peasoup_stock  unchanged from the base (vishnubk/peasoup 461ea8e)
+    cfitsio        @CFITSIO_VER@ in /usr/local/lib, headers in /usr/local/include (source in /software/src/cfitsio)
+    Unit tests:    apptainer exec -B /fred IMG make -C <checkout> tests run-tests

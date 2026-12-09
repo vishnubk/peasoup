@@ -20,3 +20,6 @@ obj/
 **/.bdm.db
 .vscode/
 bin_v4/
+
+# Generated unit-test fixtures (bin/tests/ is covered by bin/)
+tests/fixtures/out/

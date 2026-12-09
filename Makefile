@@ -14,7 +14,7 @@ DEBUG    =
 
 # Includes and libraries
 INCLUDE  = -I$(INCLUDE_DIR) -I$(THRUST_DIR) -I${DEDISP_DIR}/include -I${CUDA_DIR}/include/nvtx3 -I./tclap
-LIBS = -L$(CUDA_DIR)/lib64 -lcudart -L${DEDISP_DIR}/lib -ldedisp -lcufft -lpthread -lnvToolsExt
+LIBS = -L$(CUDA_DIR)/lib64 -lcudart -L${DEDISP_DIR}/lib -ldedisp -lcufft -lpthread -lnvToolsExt -lcfitsio
 
 FFASTER_DIR = /mnt/home/ebarr/Soft/FFAster
 FFASTER_INCLUDES = -I${FFASTER_DIR}/include -L${FFASTER_DIR}/lib -lffaster
@@ -47,6 +47,15 @@ directories:
 
 clean:
 	@rm -rf ${OBJ_DIR}/*
+
+# Host-side unit tests (tests/Makefile.tests); need cfitsio and dedisp, no GPU.
+tests: directories
+	$(MAKE) -f tests/Makefile.tests all
+
+run-tests: tests
+	$(MAKE) -f tests/Makefile.tests run
+
+.PHONY: tests run-tests
 
 install: all
 	cp $(BIN_DIR)/peasoup $(INSTALL_DIR)/bin

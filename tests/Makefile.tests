@@ -1,0 +1,23 @@
+# Host-side unit tests (no GPU needed). Run inside the dev image:
+#   apptainer exec IMG make tests run-tests
+# Tests run from ./tests so fixture paths are relative to it (fixtures/out/...).
+TEST_CXX      ?= g++
+TEST_CXXFLAGS ?= -std=c++17 -O1 -Wall -I./include -I./tests -I/usr/local/cuda/include -I/usr/local/include
+TEST_LIBS     ?= -L/usr/local/lib -lcfitsio -L/usr/local/cuda/lib64 -lcudart -ldedisp -lpthread
+TEST_BIN_DIR   = ./bin/tests
+TEST_SRCS     := $(wildcard tests/test_*.cpp)
+TEST_BINS     := $(patsubst tests/%.cpp,$(TEST_BIN_DIR)/%,$(TEST_SRCS))
+TEST_HDRS     := $(wildcard tests/*.hpp include/*/*.hpp)
+
+all: $(TEST_BINS)
+
+$(TEST_BIN_DIR)/%: tests/%.cpp $(TEST_HDRS)
+	@mkdir -p $(TEST_BIN_DIR)
+	$(TEST_CXX) $(TEST_CXXFLAGS) $< -o $@ $(TEST_LIBS)
+
+run: $(TEST_BINS)
+	@fail=0; for t in $(TEST_BINS); do \
+	  if (cd tests && ../$$t) > $$t.log 2>&1; then echo "$$(basename $$t): PASS"; \
+	  else echo "$$(basename $$t): FAIL"; tail -20 $$t.log; fail=1; fi; done; exit $$fail
+
+.PHONY: all run
