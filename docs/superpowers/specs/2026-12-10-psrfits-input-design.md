@@ -104,7 +104,7 @@ The existing options are unchanged. One new labelled block holds:
   can inject with inception, which writes only 1–16-bit SIGPROC, and still exercise the rescaling.
 - `--cdm`: unchanged for SIGPROC. For PSRFITS input, if `--cdm` is not given it is taken from the file's `CHAN_DM`
   (the user's choice), printed, and recorded in the XML `cdm`. An explicit `--cdm` overrides it.
-- The PRESTO/dspsr single-dash spellings `-downsamp`, `-cont` and `-scloffs` are rewritten to the double-dash form
+- The PRESTO/dspsr single-dash spellings `-downsamp`, `-cont`, `-noscales`, `-nooffsets` and `-noweights` are rewritten to the double-dash form
   before parsing. TCLAP would otherwise read `-downsamp` as `-d ownsamp`, since `-d` is `--timeseries_dump_dir`.
 
 ### 4.2 Reader layer (new files; `SigprocFilterbank` untouched)
@@ -162,7 +162,7 @@ The existing options are unchanged. One new labelled block holds:
   - nsamples ← the joined, downsampled count;
   - rawdatafile ← the first file.
 - New elements are written **only on the new path**, appended under `search_parameters`:
-  - `input_files` (one entry per file, in joined order), `downsamp`, `cont`, `scloffs`, `weights`,
+  - `input_files` (one entry per file, in joined order), `downsamp`, `cont`, `scales`, `offsets`, `weights`,
     `rescale_interval`, `input_format`.
 
 ### 4.4 Coexisting with `feat/coherent-search` (`fable_peasoup`, Hercules)
