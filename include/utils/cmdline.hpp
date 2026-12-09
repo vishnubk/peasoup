@@ -127,7 +127,9 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
 						    false, "", "string",cmd);
 
       TCLAP::ValueArg<std::string> arg_zapfilename("z", "zapfile",
-                                                   "Birdie list file",
+                                                   "Birdie list file: one frequency and half-width (Hz) per line. "
+                                                   "Zapped Fourier bins are set to the median noise level, or to "
+                                                   "zero with --harmonic_sum coherent",
                                                    false, "", "string",cmd);
 
       TCLAP::ValueArg<int> arg_max_num_threads("t", "num_threads",

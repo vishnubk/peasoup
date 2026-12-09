@@ -1,4 +1,5 @@
 #pragma once
+#include <cuComplex.h>
 #include <thrust/system/cuda/vector.h>
 #include <thrust/system/cuda/execution_policy.h>
 #include <thrust/device_vector.h>
@@ -302,7 +303,8 @@ void device_zap_birdies(cuComplex* fseries,
                         unsigned int birdies_size,
 			unsigned int fseries_size,
                         unsigned int max_blocks,
-			unsigned int max_threads);
+			unsigned int max_threads,
+			cuComplex fill = make_cuComplex(1.0f, 0.0f));
 
 //-----------stats-----------//
 

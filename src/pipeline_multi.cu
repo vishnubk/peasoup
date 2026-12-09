@@ -99,6 +99,8 @@ private:
   int spectrum_in_dm;
   int cohsum_warned_dm[4];   // DM index last warned about: skipped, empty bins, truncated,
                              // not noise-like
+  long cohsum_zapped_samples = 0;   // normalisation-sample bins the birdie list zaps
+  long cohsum_zap_intervals = 0;    // and the zap intervals that reach into the sample
 
   void preprocess_time_series(DedispersedTimeSeries<DedispOutputType>& tim,
     ReusableDeviceTimeSeries<float, DedispOutputType>& d_tim) {
@@ -143,7 +145,10 @@ private:
     }
     if (bzap) {
         if (args.verbose) std::cout << "Zapping birdies\n";
-        bzap->zap(d_fseries);
+        if (args.coherent_harmonic_sum)
+            bzap->zap(d_fseries, make_cuComplex(0.0f, 0.0f));   // see Zapper::zap
+        else
+            bzap->zap(d_fseries);
     }
     if (args.verbose) std::cout << "Forming interpolated spectrum\n";
     former.form_interpolated(d_fseries, d_pspec);
@@ -238,10 +243,19 @@ void run_coherent_harmonic_sum(DeviceFourierSeries<cufftComplex>& d_fseries,
     }
     if (st.empty_excess) {
         cohsum_info.spectra_with_empty_bins++;
-        std::ostringstream s;
-        s << st.nempty << " of " << st.nsamples << " sampled bins are empty (zapped or zero-filled);"
-          << " normalised by the others";
-        warn(1, s.str());
+        // Zapped bins are zero in this mode, so a birdie list makes empty bins by design.  Warn
+        // only about empty bins it does not account for (allowing for the counting noise and
+        // for each zapped interval moving by up to a sample spacing under acceleration).
+        const double explained = cohsum_zapped_samples + cohsum_zap_intervals
+                                 + 6.0 * std::sqrt((double) cohsum_zapped_samples) + 8.0;
+        if (st.nempty > explained) {
+            std::ostringstream s;
+            s << st.nempty << " of " << st.nsamples << " sampled Fourier bins have no power";
+            if (cohsum_zapped_samples > 0)
+                s << " (the birdie list zaps " << cohsum_zapped_samples << " of them)";
+            s << "; the noise level was measured from the others";
+            warn(1, s.str());
+        }
     }
     if (st.not_noise_like) {
         cohsum_info.spectra_not_noise_like++;
@@ -670,7 +684,17 @@ public:
     std::vector<float> acc_list;
     AccelerationDistiller acc_still(tobs,args.freq_tol,true);
 
-    if (args.coherent_harmonic_sum) setup_coherent_harmonic_sum();
+    if (args.coherent_harmonic_sum) {
+        setup_coherent_harmonic_sum();
+        if (bzap)
+            cohsum_zapped_samples = bzap->count_zapped(cohsum->sample_lo(), cohsum->sample_stride(),
+                                                       cohsum->sample_size(), d_fseries.get_bin_width(),
+                                                       d_fseries.get_nbins(), &cohsum_zap_intervals);
+        if (bzap && args.verbose)
+            std::cout << "Coherent harmonic sum: zapped bins are set to zero; the birdie list covers "
+                      << cohsum_zapped_samples << " of the " << cohsum->sample_size()
+                      << " bins sampled to measure the noise level\n";
+    }
 
 
 	PUSH_NVTX_RANGE("DM-Loop",0)

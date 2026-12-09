@@ -168,6 +168,10 @@ public:
   float last_scale() const { return last_scale_; }
   const CoherentSumSpectrumStatus& last_status() const { return status_; }
   const CoherentSumConfig& config() const { return cfg_; }
+  // The normalisation sample: bins sample_lo() + j * sample_stride(), j < sample_size().
+  int64_t sample_lo() const { return samp_lo_; }
+  int64_t sample_stride() const { return samp_stride_; }
+  int sample_size() const { return nsamp_; }
   // Whether harmonic h has its whole interpolation window inside the spectrum at trial t.
   bool harmonic_fits(int h, int64_t t) const;
   // Per-width 1/sd(S_w) of rung i for a set of available base harmonics (bit h-1 = h).

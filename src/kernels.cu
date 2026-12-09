@@ -1652,7 +1652,7 @@ void device_divide_c_by_f(cuComplex* c, float* f, unsigned int size,
 __global__
 void zap_birdies_kernel(cuComplex* fseries, float* birdies, float* widths,
 			float bin_width, unsigned int size,
-			unsigned int fseries_size)
+			unsigned int fseries_size, cuComplex fill)
 {
   int idx = blockIdx.x * blockDim.x + threadIdx.x;
   if (idx>=size)
@@ -1670,16 +1670,16 @@ void zap_birdies_kernel(cuComplex* fseries, float* birdies, float* widths,
   if (high_bin>=fseries_size)
     high_bin = fseries_size-1;
   for (ii=low_bin;ii<high_bin;ii++)
-    fseries[ii] = make_cuComplex(1.0,0.0);
+    fseries[ii] = fill;
 }
 
 void device_zap_birdies(cuComplex* fseries, float* d_birdies, float* d_widths, float bin_width,
 			unsigned int birdies_size, unsigned int fseries_size,
-			unsigned int max_blocks, unsigned int max_threads)
+			unsigned int max_blocks, unsigned int max_threads, cuComplex fill)
 {
   BlockCalculator calc(birdies_size, max_blocks, max_threads);
   for (int ii=0;ii<calc.size();ii++)
-    zap_birdies_kernel<<<calc[ii].blocks,max_threads>>>(fseries,d_birdies,d_widths,bin_width,birdies_size,fseries_size);
+    zap_birdies_kernel<<<calc[ii].blocks,max_threads>>>(fseries,d_birdies,d_widths,bin_width,birdies_size,fseries_size,fill);
   ErrorChecker::check_cuda_error("Error from device_zap_birdies");
   return;
 }
