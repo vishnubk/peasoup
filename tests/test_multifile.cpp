@@ -1,0 +1,215 @@
+// Task 5: MultiFileFilterbank - joining files in time, contiguity, downsampling, integer and float paths.
+#include <climits>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "data_types/multifile.hpp"
+#include "test_util.hpp"
+
+using test_util::fixture;
+
+static const double TSAMP = 64e-6, TSTART = 60000.5, TBIN = 1e-4;
+
+// Every output sample [start, end) via load_gulp in gulps of `gulp` samples, as the dedisperser reads.
+static std::vector<uint8_t> read_all(Filterbank& fb, size_t start, size_t end, size_t gulp, size_t bytes_per_sample) {
+  std::vector<uint8_t> out;
+  for (size_t s = start; s < end;) {
+    const size_t got = fb.load_gulp(s, std::min(gulp, end - s));
+    if (got == 0) break;
+    out.insert(out.end(), fb.get_data(), fb.get_data() + got * bytes_per_sample);
+    s += got;
+  }
+  return out;
+}
+
+// The data bytes of a SIGPROC file, straight from disk.
+static std::vector<uint8_t> whole_bytes(const std::string& path) {
+  SigprocSource src(path);
+  return test_util::read_bytes(path, src.info().sigproc.size);
+}
+
+// What stock SigprocFilterbank delivers. Its sample count comes from read_header's int formula, which rounds
+// 1- and 2-bit counts down (30 samples of 16 channels -> 24 at 1 bit, 28 at 2 bits), so it can be a prefix.
+static std::vector<uint8_t> stock_bytes(const std::string& path) {
+  SigprocFilterbank whole(path, 0, 0);
+  const size_t bps = (size_t)whole.get_nchans() * (size_t)whole.get_nbits() / 8;
+  return read_all(whole, 0, whole.get_total_nsamps(), 1000, bps);
+}
+
+static std::vector<float> floats_of(const std::string& path) {
+  auto src = open_source(path, PsrfitsOptions());
+  std::vector<float> v(src->info().nsamples * src->info().nchans);
+  src->read_float(0, src->info().nsamples, v.data());
+  return v;
+}
+
+static std::vector<uint8_t> rescaled(const std::vector<float>& x, unsigned nchans, uint64_t stats_nsamps) {
+  const uint64_t n = x.size() / nchans;
+  ChannelRescaler r(nchans, n, stats_nsamps, 0, [&](uint64_t s, uint64_t k, float* o) {
+    std::copy(x.begin() + s * nchans, x.begin() + (s + k) * nchans, o);
+  });
+  std::vector<uint8_t> out(x.size());
+  r.quantise(0, n, x.data(), out.data());
+  return out;
+}
+
+static std::vector<float> downsampled(const std::vector<float>& x, unsigned nchans, unsigned N) {
+  const uint64_t n = x.size() / nchans / N;
+  std::vector<float> out(n * nchans, 0.0f);
+  for (uint64_t s = 0; s < n; ++s)
+    for (unsigned c = 0; c < nchans; ++c) {
+      double sum = 0;
+      for (unsigned k = 0; k < N; ++k) sum += x[(s * N + k) * nchans + c];
+      out[s * nchans + c] = (float)sum;
+    }
+  return out;
+}
+
+// A source that only has a header: for counts too large to put in a fixture.
+class StubSource : public InputSource {
+ public:
+  StubSource(uint64_t nsamples, double tstart) {
+    info_.path = "stub" + std::to_string((long long)(tstart * 1e6));
+    info_.format = InputFormat::Sigproc;
+    info_.nchans = 8;
+    info_.nbits = 8;
+    info_.tsamp = TSAMP;
+    info_.tstart_mjd = tstart;
+    info_.nsamples = nsamples;
+    info_.fch1 = 1500;
+    info_.foff = -1;
+  }
+  const SourceInfo& info() const override { return info_; }
+  bool supports_raw() const override { return true; }
+  void read_raw(uint64_t, uint64_t, uint8_t*) override {}
+  void read_float(uint64_t, uint64_t, float*) override {}
+ private:
+  SourceInfo info_;
+};
+
+int main() {
+  const MultiFileOptions plain;
+
+  for (int nbits : {1, 2, 8}) {  // shuffled parts join back into whole.fil, byte for byte
+    const std::string d = fixture("split_" + std::to_string(nbits) + "bit/");
+    std::fprintf(stderr, "-- split_%dbit\n", nbits);
+    MultiFileFilterbank mf({d + "p3.fil", d + "p1.fil", d + "p2.fil"}, plain, 0, 0);
+    CHECK(mf.ordered_paths() == (std::vector<std::string>{d + "p1.fil", d + "p2.fil", d + "p3.fil"}));
+    CHECK(mf.input_format() == InputFormat::Sigproc);
+    CHECK_EQ(mf.out_nbits(), (unsigned)nbits);
+    CHECK_EQ(mf.get_total_nsamps(), 30u);
+    CHECK_EQ(mf.get_effective_nsamps(), 30ul);
+    std::vector<uint8_t> want = whole_bytes(d + "whole.fil");
+    CHECK_EQ(want.size(), (size_t)(30 * 16 * nbits / 8));
+    CHECK(read_all(mf, 0, 30, 7, 16 * nbits / 8) == want);
+    std::vector<uint8_t> stock = stock_bytes(d + "whole.fil");  // stock reads the same bytes, as far as it reads
+    CHECK(stock.size() <= want.size() && std::equal(stock.begin(), stock.end(), want.begin()));
+    SigprocHeader h = mf.get_header();
+    CHECK_NEAR(h.tstart, TSTART, 1e-12);
+    CHECK_EQ(h.nsamples, 30);
+    CHECK_EQ(h.nbits, nbits);
+    CHECK_EQ(h.rawdatafile, d + "p1.fil");
+    // a segment, in output samples
+    MultiFileFilterbank seg({d + "p1.fil", d + "p2.fil", d + "p3.fil"}, plain, 5, 20);
+    CHECK_EQ(seg.get_start_sample(), 5ul);
+    CHECK_EQ(seg.get_end_sample(), 25ul);
+    CHECK_EQ(seg.get_effective_nsamps(), 20ul);
+  }
+
+  {  // a missing part: dspsr's contiguity error, unless --cont
+    const std::string d = fixture("split_gap/");
+    CHECK_THROWS(MultiFileFilterbank({d + "p1.fil", d + "p3.fil"}, plain, 0, 0), "is not contiguous");
+    CHECK_THROWS(MultiFileFilterbank({d + "p1.fil", d + "p3.fil"}, plain, 0, 0), "samples (use --cont");
+    MultiFileOptions cont;
+    cont.cont = true;
+    MultiFileFilterbank mf({d + "p1.fil", d + "p3.fil"}, cont, 0, 0);
+    CHECK_EQ(mf.get_total_nsamps(), 19u);
+    std::vector<uint8_t> whole = whole_bytes(d + "whole.fil"), want(whole.begin(), whole.begin() + 10 * 16);
+    want.insert(want.end(), whole.begin() + 21 * 16, whole.end());
+    CHECK(read_all(mf, 0, 19, 7, 16) == want);
+  }
+  {  // layout mismatch is fatal even with --cont
+    const std::string d = fixture("split_layout/");
+    MultiFileOptions cont;
+    cont.cont = true;
+    CHECK_THROWS(MultiFileFilterbank({d + "p1.fil", d + "p2.fil"}, plain, 0, 0), "nchans");
+    CHECK_THROWS(MultiFileFilterbank({d + "p1.fil", d + "p2.fil"}, cont, 0, 0), "nchans");
+  }
+  {  // review focus 2 and 3: the same file twice; formats mixed
+    const std::string p1 = fixture("split_8bit/p1.fil");
+    CHECK_THROWS(MultiFileFilterbank({p1, p1}, plain, 0, 0), "is not contiguous");
+    CHECK_THROWS(MultiFileFilterbank({fixture("sig_8bit.fil"), fixture("pf_8bit_inten.sf")}, plain, 0, 0),
+                 "all inputs must be the same format");
+  }
+  {  // integer downsampling: exact sums in the smallest of 8/16/32 bits
+    const std::string d = fixture("split_8bit/");
+    MultiFileOptions ds;
+    ds.downsamp = 4;
+    MultiFileFilterbank mf({d + "p1.fil", d + "p2.fil", d + "p3.fil"}, ds, 0, 0);
+    CHECK_EQ(mf.out_nbits(), 16u);
+    CHECK_EQ(mf.get_total_nsamps(), 7u);  // floor(30/4)
+    CHECK_NEAR(mf.get_header().tsamp, 4 * TSAMP, 1e-15);
+    std::vector<float> want = downsampled(floats_of(d + "whole.fil"), 16, 4);
+    std::vector<uint8_t> got = read_all(mf, 0, 7, 3, 16 * 2);
+    int bad = 0;
+    for (size_t k = 0; k < want.size(); ++k) {
+      uint16_t v;
+      std::memcpy(&v, got.data() + 2 * k, 2);
+      if (v != (uint16_t)want[k]) ++bad;
+    }
+    CHECK_EQ(bad, 0);
+
+    const std::string d2 = fixture("split_2bit/");
+    MultiFileFilterbank mf2({d2 + "p1.fil", d2 + "p2.fil", d2 + "p3.fil"}, ds, 0, 0);
+    CHECK_EQ(mf2.out_nbits(), 8u);
+    std::vector<float> want2 = downsampled(floats_of(d2 + "whole.fil"), 16, 4);
+    std::vector<uint8_t> got2 = read_all(mf2, 0, 7, 3, 16);
+    bad = 0;
+    for (size_t k = 0; k < want2.size(); ++k)
+      if (got2[k] != (uint8_t)want2[k]) ++bad;
+    CHECK_EQ(bad, 0);
+  }
+  {  // PSRFITS: float path, rescaled to 8 bits (constant statistics over the first 10 s = all of it here)
+    const std::string d = fixture("pf_split/");
+    std::vector<float> all = test_util::read_floats(d + "all.expected");
+    MultiFileFilterbank mf({d + "p2.sf", d + "p1.sf"}, plain, 0, 0);
+    CHECK(mf.ordered_paths() == (std::vector<std::string>{d + "p1.sf", d + "p2.sf"}));
+    CHECK(mf.input_format() == InputFormat::Psrfits);
+    CHECK_NEAR(mf.chan_dm(), 52.0, 1e-9);
+    CHECK_EQ(mf.out_nbits(), 8u);
+    CHECK_EQ(mf.get_total_nsamps(), 32u);
+    SigprocHeader h = mf.get_header();
+    CHECK(h.fch1 > 0 && h.foff < 0);
+    CHECK_NEAR(h.tsamp, TBIN, 1e-15);
+    CHECK_EQ(h.nbits, 8);
+    CHECK(read_all(mf, 0, 32, 7, 16) == rescaled(all, 16, 100000));
+
+    MultiFileOptions ds;
+    ds.downsamp = 2;
+    MultiFileFilterbank mf2({d + "p1.sf", d + "p2.sf"}, ds, 0, 0);
+    CHECK_NEAR(mf2.get_header().tsamp, 2 * TBIN, 1e-15);
+    CHECK_EQ(mf2.get_total_nsamps(), 16u);
+    CHECK(read_all(mf2, 0, 16, 5, 16) == rescaled(downsampled(all, 16, 2), 16, 50000));
+  }
+  {  // 32-bit SIGPROC goes through the float path to 8 bits
+    const std::string d = fixture("split_f32/");
+    MultiFileFilterbank mf({d + "p1.fil", d + "p2.fil", d + "p3.fil"}, plain, 0, 0);
+    CHECK_EQ(mf.out_nbits(), 8u);
+    CHECK(read_all(mf, 0, 30, 7, 16) == rescaled(floats_of(d + "whole.fil"), 16, (uint64_t)std::llround(10.0 / TSAMP)));
+  }
+  {  // review focus 4: more than INT_MAX samples joined -> suggest --downsamp
+    auto two = [](unsigned downsamp) {
+      std::vector<std::unique_ptr<InputSource>> s;
+      const uint64_t n = 1200000000ull;
+      s.emplace_back(new StubSource(n, 60000.0));
+      s.emplace_back(new StubSource(n, 60000.0 + n * TSAMP / 86400.0));
+      MultiFileOptions o;
+      o.downsamp = downsamp;
+      return MultiFileFilterbank(std::move(s), o, 0, 0).get_total_nsamps();
+    };
+    CHECK_THROWS(two(1), "--downsamp");
+    CHECK_EQ(two(2), 1200000000u);
+  }
+  return test_main_result();
+}

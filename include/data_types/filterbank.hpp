@@ -89,6 +89,9 @@ protected:
 
 
 public:
+  unsigned int size = 0; // FFT size used by the search (set by main); was SigprocFilterbank::size
+
+  virtual ~Filterbank() {}
 
   /*!
     \brief Get the currently set sampling time.
@@ -223,6 +226,10 @@ public:
     return -1;
   }
 
+  // Reference epochs of the searched segment (MJD); readers that know their start time override these.
+  virtual double get_segment_pepoch_accel_search() { return -1; }
+  virtual double get_segment_pepoch_template_bank() { return -1; }
+
   /*!
   \brief Get the centre frequency of the data block.
 
@@ -256,8 +263,6 @@ public:
 
     \param filename Path to a valid sigproc filterbank file.
   */
-  unsigned int size; // Added to store args.size or computed size
-
   SigprocFilterbank(std::string filename, std::size_t segment_start_sample, std::size_t segment_nsamples)
   {
     // Open filterbank

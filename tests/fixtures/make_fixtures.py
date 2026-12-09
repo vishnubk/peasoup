@@ -314,6 +314,78 @@ def pf_offs_sub_mismatch(outdir):
 def pf_bad_poltype(outdir): _pf_fixture(outdir, 'pf_bad_poltype.sf', nbits=8, npol=2, pol_type='XXYY', seed=325)
 
 
+# ----------------------------------------------------------------------------------------------- Task 5: joining
+SPLIT_NSAMP, SPLIT_CUTS = 30, (10, 21)   # whole.fil = p1 [0,10) + p2 [10,21) + p3 [21,30)
+
+
+def _split_sigproc(outdir, sub, nbits, seed, *, drop=None, nchans_p2=None):
+    """sub/whole.fil and sub/p1..p3.fil (each with its own correct tstart). drop='p2' leaves p2 out;
+    nchans_p2 writes p2 with a different channel count (layout mismatch)."""
+    d = os.path.join(outdir, sub)
+    os.makedirs(d, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    if nbits == 32:
+        values = rng.normal(100.0, 10.0, (SPLIT_NSAMP, SIG_NCHANS)).astype(np.float32)
+    else:
+        values = rng.integers(0, 2 ** nbits, (SPLIT_NSAMP, SIG_NCHANS))
+    common = dict(nbits=nbits, tsamp=SIG_TSAMP, fch1=1500.0, foff=-1.0, source_name='J0000+0000', telescope_id=64)
+    write_sigproc(os.path.join(d, 'whole.fil'), pack_bits(values, nbits, msb_first=False), nchans=SIG_NCHANS,
+                  tstart=SIG_TSTART, **common)
+    edges = (0,) + SPLIT_CUTS + (SPLIT_NSAMP,)
+    for k in range(3):
+        name = f'p{k + 1}'
+        if name == drop:
+            continue
+        a, b = edges[k], edges[k + 1]
+        part = values[a:b]
+        nch = SIG_NCHANS
+        if name == 'p2' and nchans_p2:
+            nch = nchans_p2
+            part = part[:, :nch]
+        write_sigproc(os.path.join(d, name + '.fil'), pack_bits(part, nbits, msb_first=False), nchans=nch,
+                      tstart=SIG_TSTART + a * SIG_TSAMP / 86400.0, **common)
+
+
+@fixture
+def split_1bit(outdir): _split_sigproc(outdir, 'split_1bit', 1, 501)
+@fixture
+def split_2bit(outdir): _split_sigproc(outdir, 'split_2bit', 2, 502)
+@fixture
+def split_8bit(outdir): _split_sigproc(outdir, 'split_8bit', 8, 508)
+@fixture
+def split_gap(outdir): _split_sigproc(outdir, 'split_gap', 8, 508, drop='p2')
+@fixture
+def split_layout(outdir): _split_sigproc(outdir, 'split_layout', 8, 508, nchans_p2=8)
+@fixture
+def split_f32(outdir): _split_sigproc(outdir, 'split_f32', 32, 532)
+
+
+@fixture
+def pf_split(outdir):
+    """pf_split/p1.sf (rows 0-1) and p2.sf (rows 2-3) of one 4-row, 2-pol AABB 8-bit observation; p2's STT_OFFS
+    is later by 2*NSBLK*TBIN (per-file start times, as PTUSE writes). all.expected = every sample of p1+p2
+    joined (float32, descending, scales/offsets/weights applied)."""
+    d = os.path.join(outdir, 'pf_split')
+    os.makedirs(d, exist_ok=True)
+    rng = np.random.default_rng(601)
+    nrows, nsblk, npol, nchan = 4, PF_NSBLK, 2, PF_NCHAN
+    raw = rng.integers(0, 256, (nrows, nsblk, npol, nchan))
+    f = 1000.0 + PF_DF * np.arange(nchan)
+    freqs = np.tile(f, (nrows, 1))
+    scl = rng.uniform(0.5, 2.0, (nrows, npol * nchan)).astype(np.float32).astype(np.float64)
+    offs = rng.uniform(-3.0, 3.0, (nrows, npol * nchan)).astype(np.float32).astype(np.float64)
+    wts = np.ones((nrows, nchan))
+    for k, (r0, r1) in enumerate([(0, 2), (2, 4)]):
+        rows = [pack_bits(raw[r].ravel(), 8, msb_first=True) for r in range(r0, r1)]
+        write_psrfits(os.path.join(d, f'p{k + 1}.sf'), rows, nbits=8, nchan=nchan, npol=npol, nsblk=nsblk,
+                      tbin=PF_TBIN, freqs=freqs[r0:r1], wts=wts[r0:r1], scl=scl[r0:r1], offs=offs[r0:r1],
+                      pol_type='AABB', zero_off=127.5, stt_imjd=PF_IMJD, stt_smjd=PF_SMJD,
+                      stt_offs=PF_OFFS + r0 * nsblk * PF_TBIN, obsbw=nchan * PF_DF, chan_dm=52.0,
+                      src_name='J0514-4002A')
+    write_expected(os.path.join(d, 'all.expected'),
+                   _pf_expected(raw, 127.5, scl, offs, wts, 'AABB', True, 0, nrows * nsblk), '<f4')
+
+
 # ----------------------------------------------------------------------------------------------- self-check
 def _self_check():
     # LSB-first: samples [1,2,3,0] at 2 bits -> 0b00111001 = 0x39; MSB-first -> 0b01101100 = 0x6c
