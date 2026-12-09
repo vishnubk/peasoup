@@ -3,6 +3,7 @@
 #include <data_types/header.hpp>
 #include <data_types/candidates.hpp>
 #include <data_types/filterbank.hpp>
+#include <data_types/multifile.hpp>
 #include <transforms/dedisperser.hpp>
 #include <transforms/resampler.hpp>
 #include <transforms/folder.hpp>
@@ -33,6 +34,7 @@
 #include "pthread.h"
 #include <cmath>
 #include <filesystem>
+#include <memory>
 #include <map>
 #include <optional>
 #include <thrust/host_vector.h>
@@ -649,8 +651,59 @@ int main(int argc, char **argv)
     }  
 
   timers["reading"].start();
-  SigprocFilterbank filobj(filename, args.start_sample, args.nsamples);
-  SigprocHeader header = filobj.get_header();
+  // ---- input reader (feat/psrfits-input) ----
+  // One SIGPROC file of 1-16 bits with no reader options -> the stock SigprocFilterbank, unchanged.
+  // Anything else (several files, PSRFITS, 32-bit, --downsamp, --requantise) -> MultiFileFilterbank.
+  std::unique_ptr<Filterbank> filobj_ptr;
+  MultiFileFilterbank* multi = nullptr;
+  SigprocHeader header;
+  try {
+    bool stock_reader = args.infilenames.size() == 1 && args.downsamp == 1 && !args.requantise
+                        && sniff_format(filename) == InputFormat::Sigproc;
+    if (stock_reader) {  // 32-bit SIGPROC is misread by dedisp as unsigned ints: send it to the float path
+      std::ifstream hdr_in(filename.c_str(), std::ifstream::in | std::ifstream::binary);
+      SigprocHeader peek;
+      read_header(hdr_in, peek);
+      stock_reader = peek.nbits != 32;
+    }
+    if (stock_reader) {
+      SigprocFilterbank* sp = new SigprocFilterbank(filename, args.start_sample, args.nsamples);
+      filobj_ptr.reset(sp);
+      header = sp->get_header();
+    } else {
+      MultiFileOptions mopts;
+      mopts.cont = args.cont;
+      mopts.downsamp = args.downsamp;
+      mopts.psrfits.scales = !args.noscales;
+      mopts.psrfits.offsets = !args.nooffsets;
+      mopts.psrfits.weights = !args.noweights;
+      mopts.rescale_interval_s = args.rescale_interval;
+      mopts.requantise = args.requantise;
+      multi = new MultiFileFilterbank(args.infilenames, mopts, args.start_sample, args.nsamples);
+      filobj_ptr.reset(multi);
+      header = multi->get_header();
+      std::cout << "Input: " << multi->ordered_paths().size() << " " << input_format_name(multi->input_format())
+                << " file(s), joined in this order:" << std::endl;
+      for (const auto& p : multi->ordered_paths()) std::cout << "  " << p << std::endl;
+      std::cout << "Input: tsamp " << header.tsamp << " s (downsamp " << args.downsamp << "), "
+                << header.nsamples << " samples, " << multi->out_nbits() << "-bit to dedisp"
+                << (multi->float_path() ? (args.rescale_interval > 0
+                      ? ", rescaled every " + std::to_string(args.rescale_interval) + " s"
+                      : std::string(", rescaled with constant statistics from the first 10 s")) : std::string())
+                << std::endl;
+      if (multi->input_format() == InputFormat::Psrfits && !args.cdm_given) {
+        args.cdm = multi->chan_dm();
+        std::cout << "cdm set from CHAN_DM = " << args.cdm << std::endl;
+      }
+    }
+  } catch (const std::exception& e) {
+    std::cerr << "Error: " << e.what() << std::endl;
+    return 1;
+  }
+  Filterbank& filobj = *filobj_ptr;
+  if (args.killfilename != "")
+    std::cout << "killfile: channel 0 = " << filobj.get_fch1() << " MHz, channel " << filobj.get_nchans() - 1
+              << " = " << filobj.get_fch1() + (filobj.get_nchans() - 1) * filobj.get_foff() << " MHz" << std::endl;
   timers["reading"].stop();
 
   if (args.progress_bar){
@@ -863,7 +916,12 @@ int main(int argc, char **argv)
 
   OutputFileWriter stats;
   stats.add_misc_info();
-  stats.add_header(filename);
+  if (multi) {
+    stats.add_header(header);
+    stats.add_input_parameters(*multi, args);
+  } else {
+    stats.add_header(filename);
+  }
   if (keplerian_tb) {
     stats.add_search_parameters(args, &*keplerian_tb);
   } else {

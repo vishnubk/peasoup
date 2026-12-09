@@ -12,6 +12,7 @@
 #include <utils/cmdline.hpp>
 #include <utils/stopwatch.hpp>
 #include <data_types/header.hpp>
+#include <data_types/multifile.hpp>
 #include "cuda.h"
 #include <iomanip> // for std::setprecision
 #include <sstream> // for std::stringstream
@@ -19,6 +20,8 @@
 
 class OutputFileWriter {
   XML::Element root;
+  // Input-reader elements (feat/psrfits-input), appended at the end of search_parameters; empty on the stock path.
+  std::vector<XML::Element> extra_search_params;
 
 public:
   OutputFileWriter()
@@ -49,6 +52,10 @@ public:
     infile.open(filename.c_str(),std::ifstream::in | std::ifstream::binary);
     ErrorChecker::check_file_error(infile, filename);
     read_header(infile,hdr);
+    add_header(hdr);
+  }
+
+  void add_header(const SigprocHeader& hdr){
     XML::Element header("header_parameters");
     header.append(XML::Element("source_name",hdr.source_name));
     header.append(XML::Element("rawdatafile",hdr.rawdatafile));
@@ -79,7 +86,7 @@ public:
     root.append(header);
   }
 
-  void add_segment_parameters(SigprocFilterbank& f, CmdLineOptions& args){
+  void add_segment_parameters(Filterbank& f, CmdLineOptions& args){
     XML::Element segment_parameters("segment_parameters");
     segment_parameters.append(XML::Element("segment_start_sample", f.get_start_sample()));
     segment_parameters.append(XML::Element("segment_nsamples", f.get_effective_nsamps()));
@@ -151,8 +158,25 @@ public:
         search_options.append(XML::Element(cleaned_key, raw_val));
       }
     }
-    
+
+    for (auto& e : extra_search_params) search_options.append(e);
     root.append(search_options);
+  }
+
+  // feat/psrfits-input: how the input was read (only when MultiFileFilterbank is used). Call before
+  // add_search_parameters; the elements go at the end of search_parameters.
+  void add_input_parameters(const MultiFileFilterbank& f, const CmdLineOptions& args){
+    extra_search_params.clear();
+    extra_search_params.push_back(XML::Element("input_format", std::string(input_format_name(f.input_format()))));
+    XML::Element files("input_files");
+    for (const auto& p : f.ordered_paths()) files.append(XML::Element("file", p));
+    extra_search_params.push_back(files);
+    extra_search_params.push_back(XML::Element("downsamp", args.downsamp));
+    extra_search_params.push_back(XML::Element("cont", args.cont));
+    extra_search_params.push_back(XML::Element("scales", !args.noscales));
+    extra_search_params.push_back(XML::Element("offsets", !args.nooffsets));
+    extra_search_params.push_back(XML::Element("weights", !args.noweights));
+    extra_search_params.push_back(XML::Element("rescale_interval", args.rescale_interval));
   }
 
   void add_misc_info(void){
@@ -228,7 +252,7 @@ public:
 
   void add_candidates(std::vector<Candidate>& candidates, 
                     const std::map<unsigned, long int>& byte_map, 
-                    SigprocFilterbank& f)
+                    Filterbank& f)
 {
     XML::Element cands("candidates");
     constexpr double RAD2DEG = 180.0 / M_PI;
