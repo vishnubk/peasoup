@@ -129,6 +129,8 @@ public:
     search_options.append(XML::Element("verbose",args.verbose));
     search_options.append(XML::Element("progress_bar",args.progress_bar));
     search_options.append(XML::Element("template_bank_file", args.keplerian_tb_file));
+    search_options.append(XML::Element("no_deredden", args.no_deredden));
+    search_options.append(XML::Element("wide_deredden", args.wide_deredden));
     
     if (tb_reader != nullptr) {
       for (auto const& kv : tb_reader->get_metadata()) {

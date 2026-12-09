@@ -125,8 +125,10 @@ private:
     if (args.no_deredden) {
         if (args.verbose) std::cout << "Skipping rednoise removal (--no_deredden)\n";
     } else {
-        if (args.verbose) std::cout << "Calculating running median\n";
-        rednoise.calculate_median(d_pspec, args.boundary_5_freq, args.boundary_25_freq);  // CLI boundaries were ignored upstream
+        if (args.verbose) std::cout << "Calculating running median"
+                                    << (args.wide_deredden ? " (wide windows above 2 Hz)" : "") << "\n";
+        rednoise.calculate_median(d_pspec, args.boundary_5_freq, args.boundary_25_freq,  // CLI boundaries were ignored upstream
+                                  args.wide_deredden);
         if (args.verbose) std::cout << "Dereddening Fourier series\n";
         rednoise.deredden(d_fseries);
     }

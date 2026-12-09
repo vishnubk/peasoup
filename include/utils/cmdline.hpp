@@ -41,6 +41,7 @@ struct CmdLineOptions {
   bool distill_circular_orbit_cands;
   bool single_precision_harmonic_sums;
   bool no_deredden;
+  bool wide_deredden;
   bool exact_resampler;
   std::string keplerian_tb_file;
   // xml_candidate_study additions
@@ -236,6 +237,12 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       TCLAP::SwitchArg arg_distill_circular_orbit_cands("", "distill_circular_orbit_cands", "Distill candidates from circular orbit searches", cmd);
       TCLAP::SwitchArg arg_single_precision_harmonic_sums("", "single_precision_harmonic_sums", "Perform harmonic sums with single precision instead of double.", cmd);
       TCLAP::SwitchArg arg_no_deredden("", "no_deredden", "Skip rednoise removal (running-median whitening) of the Fourier spectrum. The running median rides up onto bright signals whose orbital smear is narrow (Pb >> Tobs), suppressing their S/N before resampling.", cmd);
+      TCLAP::SwitchArg arg_wide_deredden("", "wide_deredden",
+          "Deredden with wider running-median windows above 2 Hz: 625, 3125 and 15625 Fourier bins from "
+          "2, 5 and 20 Hz instead of 125 bins. The narrow default windows add a few per cent of noise to the "
+          "baseline, which roughly doubles the number of noise candidates near the threshold, and they partly "
+          "remove binary pulsars whose power is smeared over hundreds of bins. Below 2 Hz the baseline is unchanged",
+          cmd);
       TCLAP::SwitchArg arg_exact_resampler("", "exact_resampler", "Run exact resampler using linear interpolation", cmd);
 
 
@@ -282,6 +289,7 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       args.distill_circular_orbit_cands = arg_distill_circular_orbit_cands.getValue();
       args.single_precision_harmonic_sums = arg_single_precision_harmonic_sums.getValue();
       args.no_deredden = arg_no_deredden.getValue();
+      args.wide_deredden = arg_wide_deredden.getValue();
       args.exact_resampler   = arg_exact_resampler.getValue();
       args.keplerian_tb_file = arg_keplerian_template_bank_filename.getValue();
       args.min_sigma         = arg_min_sigma.getValue();
@@ -291,6 +299,12 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       args.rank_by_coherent  = arg_rank_by_coherent.getValue();
       args.min_coh_snr       = arg_min_coh_snr.getValue();
       args.coherent          = arg_coherent.getValue() || args.rank_by_coherent || args.min_coh_snr > 0;
+
+      if (args.wide_deredden && args.no_deredden) {
+        std::cerr << "Error: --wide_deredden sets the window of the dereddening running median and cannot be used "
+                     "with --no_deredden; remove one of them" << std::endl;
+        return false;
+      }
 
 
     }catch (TCLAP::ArgException &e) {
