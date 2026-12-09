@@ -1,6 +1,12 @@
 # PSRFITS input, multi-file `-i`, and `--downsamp` for peasoup: design
 
-Status: draft for the user's approval (2026-12-10). The user decided the three open defaults on 2026-12-10: constant rescale, scales/offsets/weights on by default, `--cdm` from CHAN_DM by default. Branch: `feat/psrfits-input`, off `sigma_ranking_v3` (1746ced).
+Status: approved by the user 2026-12-10 ("okay ... lets continue"), with the changes below. The user decided on 2026-12-10:
+- scales, offsets and weights follow **PRESTO's convention**: on by default; turn off with `-noscales`, `-nooffsets`,
+  `-noweights`. There is **no `-scloffs` flag**;
+- `--cdm` comes from CHAN_DM by default;
+- **both** rescaling modes are built: constant, and re-measured every 10 s like digifil. An injection test (§7, test 9)
+  decides the default;
+- Parkes UWL is **parked**: MeerKAT first (§8). Branch: `feat/psrfits-input`, off `sigma_ranking_v3` (1746ced).
 
 ## 1. Intent
 
@@ -61,7 +67,7 @@ Status: draft for the user's approval (2026-12-10). The user decided the three o
 | Header match | nchan, npol, nbit, rate (exact), centre freq, bandwidth, source, telescope | mostly warnings; SIGPROC fatal | none | fatal: nchan, nbits, npol, tsamp (exact), channel frequencies, telescope, source name (dspsr). The layout checks also stay on with `--cont`, since mismatched layouts cannot be joined (my call) |
 | Joined start | earliest file | file 0 | earliest file | earliest file (the first given, with `--cont`) |
 | PSRFITS start MJD | `STT_IMJD + (STT_SMJD+STT_OFFS)/86400 + NSUBOFFS·NSBLK·TBIN` | the same, but `OFFS_SUB` overrides NSUBOFFS | `STT + OFFS_SUB[0] − ½·NSBLK·TBIN` | the dspsr formula, with a warning if `OFFS_SUB[0] − ½·TSUBINT` disagrees by more than ½ sample (PTUSE: both give 0) |
-| Scales/offsets | `(raw − |ZERO_OFF|)·DAT_SCL + DAT_OFFS`, per row; opt-in `-scloffs` | the same, times DAT_WTS; on when the file has non-trivial values | the same; opt-in `--scloffs`/`--wts` | the same formula, times DAT_WTS, re-read **every row**. **On by default**; `--no_scloffs` and `--no_weights` turn them off; `-scloffs`/`--scloffs` accepted (my call: forgetting it on PTUSE gives garbage) |
+| Scales/offsets | `(raw − |ZERO_OFF|)·DAT_SCL + DAT_OFFS`, per row; opt-in `-scloffs` | the same, times DAT_WTS; on when the file has non-trivial values | the same; opt-in `--scloffs`/`--wts` | the same formula, times DAT_WTS, re-read **every row**. **On by default, PRESTO convention** (the user's choice): `-noscales`, `-nooffsets` and `-noweights` turn them off; there is no `-scloffs` |
 | DAT_WTS | never read | applied | opt-in | applied (PRESTO) |
 | Sub-byte order (1/2/4-bit PSRFITS) | first channel in the most significant bits | MSB first | LSB first | **MSB first** (dspsr and PRESTO agree). SIGPROC stays LSB first, as dedisp expects |
 | 2-bit levels | fixed table {−2, −0.5, 0.5, 2} | raw − ZERO_OFF | raw − ZERO_OFF | raw − ZERO_OFF (linear, matching how dedisp treats 2-bit SIGPROC; my call) |
@@ -86,9 +92,16 @@ The existing options are unchanged. One new labelled block holds:
 - `--cont`: join the files end to end, in the order given, ignoring their start times (dspsr `-cont`, PulsarX
   `--cont`).
 - `--downsamp N` (default 1).
-- `--no_scloffs`, `--no_weights`; `--scloffs` is accepted as an explicit "on".
-- `--rescale_interval S` (default 0 = constant after the first 10 s). The default is the user's choice; the option
-  itself may come in a later version (§6).
+- PRESTO's `-noscales`, `-nooffsets`, `-noweights` (also with a double dash), each turning off one correction, as in
+  `prepsubband`. There is no `-scloffs`.
+- `--rescale_interval S`:
+  - 0 = constant, measured over the first 10 s;
+  - S > 0 = each channel re-measured every S s, intervals aligned to the start, each interval scaled by its own
+    statistics.
+  - Statistics are cached per interval, so re-reads give identical bytes.
+  - The default is constant until test 9 decides.
+- `--requantise` (developer): sends integer SIGPROC input through the float → rescale → 8-bit path. It exists so test 9
+  can inject with inception, which writes only 1–16-bit SIGPROC, and still exercise the rescaling.
 - `--cdm`: unchanged for SIGPROC. For PSRFITS input, if `--cdm` is not given it is taken from the file's `CHAN_DM`
   (the user's choice), printed, and recorded in the XML `cdm`. An explicit `--cdm` overrides it.
 - The PRESTO/dspsr single-dash spellings `-downsamp`, `-cont` and `-scloffs` are rewritten to the double-dash form
@@ -215,8 +228,6 @@ Rules:
 
 ## 6. Left to the builder (decided as stated unless the user objects)
 
-- `--rescale_interval` (periodic re-measuring) is optional in the first version. If it complicates the deterministic
-  re-read, it ships later.
 - Exact names of the new XML elements; wording of error messages (dspsr-like, including the gap in seconds and
   samples).
 - Thread counts for the conversion; cfitsio buffering.
@@ -262,6 +273,14 @@ Rules:
 8. **Integration:** on `integration/next`, rerun 1 with both features' flags off, and the coherent-search validation
    with PSRFITS input.
 
+9. **Rescale mode comparison (decides the default).**
+   - Make a 3–5 min PTUSE subset into a 16-bit SIGPROC file with `digifil -scloffs -b 16 -I 0 -s <factor>`. This
+     applies the per-subint scales but does no normalising, so the raw gain and bandpass variation survive.
+   - Inject a grid of fake pulsars (period, DM, S/N) with inception.
+   - Search with `--requantise --rescale_interval 0` and with `--rescale_interval 10`.
+   - Compare recovered S/N and sigma, candidate counts, and the power near 0.1 Hz and its harmonics.
+   - The real NGC 1851 pulsars in the same data give a free extra check.
+
 **Test data (NT):**
 - PTUSE:
   - 2022+ UHF `AABBCRCI`: `/fred/oz005/search/J0514-4002E/2026-11-21-03:11:20/1/816/`;
@@ -274,3 +293,17 @@ Rules:
   6.7 TB, and its 8-bit digifil reference would be about 1.7 TB.
 
 GPU jobs run on NT (P100) and Hercules, at most 20 at a time, and only with the user's OK for each `sbatch` batch.
+
+## 8. Parkes UWL (requested 2026-12-10; parked by the user: "ignore parkes UWL for now")
+
+The user wants Parkes UWL (Medusa) search-mode data supported too. The data's location and format are not yet known:
+- the old UWL scripts in `/fred/oz002/vishnu/LOWLAT` read converted `*_Lband.fil` filterbanks;
+- `LOWLAT/uwl_data` no longer exists.
+
+Once a sample file is available, check:
+- nbits;
+- npol and POL_TYPE;
+- the channel count;
+- the sign of the scales and offsets;
+- whether one observation is split into frequency **sub-band** files rather than (or as well as) time chunks. Joining
+  in frequency would be a separate addition to the reader layer.
