@@ -135,6 +135,64 @@ def write_json(path, values):
         json.dump(values, f, indent=1, sort_keys=True)
 
 
+# ----------------------------------------------------------------------------------------------- Task 2: SIGPROC
+SIG_NCHANS, SIG_NSAMP, SIG_TSAMP, SIG_TSTART = 16, 12, 64e-6, 60000.5
+SIG_READ_START, SIG_READ_N = 3, 5   # the span the test reads with read_float
+
+
+def _sig_values(rng, nbits):
+    if nbits == 32:
+        return rng.normal(100.0, 10.0, (SIG_NSAMP, SIG_NCHANS)).astype(np.float32)
+    return rng.integers(0, 2 ** nbits, (SIG_NSAMP, SIG_NCHANS))
+
+
+def _sig_fixture(outdir, name, nbits, seed, ascending=False):
+    """SIGPROC file of SIG_NSAMP x SIG_NCHANS samples, stored in file channel order.
+    .expected = read_float(SIG_READ_START, SIG_READ_N) as little-endian float32, channels descending in frequency
+    (an ascending file, foff > 0, is delivered flipped)."""
+    rng = np.random.default_rng(seed)
+    values = _sig_values(rng, nbits)
+    foff_file = 1.0 if ascending else -1.0
+    fch1_file = 1485.0 if ascending else 1500.0
+    path = os.path.join(outdir, name)
+    data = pack_bits(values, nbits, msb_first=False)
+    hsize = write_sigproc(path, data, nchans=SIG_NCHANS, nbits=nbits, tsamp=SIG_TSAMP, tstart=SIG_TSTART,
+                          fch1=fch1_file, foff=foff_file, source_name='J0000+0000', telescope_id=64,
+                          src_raj=51406.76, src_dej=-400247.6)
+    span = np.asarray(values[SIG_READ_START:SIG_READ_START + SIG_READ_N], dtype=np.float32)
+    if ascending:
+        span = span[:, ::-1]
+    write_expected(path + '.expected', span, '<f4')
+    write_json(path + '.json', dict(
+        nchans=SIG_NCHANS, nbits=nbits, npol=1, tsamp=SIG_TSAMP, tstart_mjd=SIG_TSTART, nsamples=SIG_NSAMP,
+        fch1=1500.0, foff=-1.0, source_name='J0000+0000', telescope_id=64, src_raj=51406.76, src_dej=-400247.6,
+        header_size=hsize, data_bytes=len(data), supports_raw=int(nbits != 32 and not ascending),
+        read_start=SIG_READ_START, read_n=SIG_READ_N))
+
+
+@fixture
+def sig_1bit(outdir): _sig_fixture(outdir, 'sig_1bit.fil', 1, 101)
+@fixture
+def sig_2bit(outdir): _sig_fixture(outdir, 'sig_2bit.fil', 2, 102)
+@fixture
+def sig_4bit(outdir): _sig_fixture(outdir, 'sig_4bit.fil', 4, 104)
+@fixture
+def sig_8bit(outdir): _sig_fixture(outdir, 'sig_8bit.fil', 8, 108)
+@fixture
+def sig_16bit(outdir): _sig_fixture(outdir, 'sig_16bit.fil', 16, 116)
+@fixture
+def sig_f32(outdir): _sig_fixture(outdir, 'sig_f32.fil', 32, 132)
+@fixture
+def sig_8bit_asc(outdir): _sig_fixture(outdir, 'sig_8bit_asc.fil', 8, 208, ascending=True)
+
+
+@fixture
+def sig_badmagic(outdir):
+    """Neither SIGPROC (int32 12 + HEADER_START) nor FITS (SIMPLE  =): sniff_format must throw."""
+    with open(os.path.join(outdir, 'sig_badmagic.bin'), 'wb') as f:
+        f.write(b'NOT_A_HEADER' + bytes(range(64)))
+
+
 # ----------------------------------------------------------------------------------------------- self-check
 def _self_check():
     # LSB-first: samples [1,2,3,0] at 2 bits -> 0b00111001 = 0x39; MSB-first -> 0b01101100 = 0x6c
