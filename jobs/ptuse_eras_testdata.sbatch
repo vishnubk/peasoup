@@ -3,7 +3,7 @@
 #SBATCH --partition=milan
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
-#SBATCH --time=02:00:00
+#SBATCH --time=01:30:00
 #SBATCH --output=/fred/oz500/users/vishnu/dev/logs/ptuse_eras_testdata_%j.log
 # feat/psrfits-input Task 7, step 2 inputs: the first 8 PTUSE files (~64 s) of three NGC 1851 observations, one per
 # recording era, turned into SIGPROC by digifil as a reference for peasoup's own PSRFITS reader:
