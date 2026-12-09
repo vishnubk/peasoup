@@ -7,8 +7,8 @@ From: @BASE@
 # peasoup, peasoup_stock and everything else in the base are left exactly as they are.
 
 %labels
-    Author vishnubk
-    Base @BASE@
+    peasoup_dev_author vishnubk
+    peasoup_dev_base @BASE@
     peasoup_dev_commit @COMMIT@
     cfitsio @CFITSIO_VER@ (HEASARC source tarball, sha256 @CFITSIO_SHA@), installed in /usr/local
 
@@ -31,9 +31,10 @@ From: @BASE@
     cp bin/peasoup /usr/local/bin/peasoup_dev
     chmod 755 /usr/local/bin/peasoup_dev
 
-%help
-    peasoup_dev    build of @COMMIT@ (feat/psrfits-input), source + git history in /software/peasoup_dev
-    peasoup        unchanged from the base (sigma_ranking_v3 d5c7e55 coherent build)
-    peasoup_stock  unchanged from the base (vishnubk/peasoup 461ea8e)
-    cfitsio        @CFITSIO_VER@ in /usr/local/lib, headers in /usr/local/include (source in /software/src/cfitsio)
-    Unit tests:    apptainer exec -B /fred IMG make -C <checkout> tests run-tests
+# The base image's %help and Author/Base labels are kept by apptainer (no overwrite), so the dev notes live in
+# the peasoup_dev_* labels above and here:
+#   peasoup_dev    build of @COMMIT@ (feat/psrfits-input), source + git history in /software/peasoup_dev
+#   peasoup        unchanged from the base (sigma_ranking_v3 d5c7e55 coherent build)
+#   peasoup_stock  unchanged from the base (vishnubk/peasoup 461ea8e)
+#   cfitsio        @CFITSIO_VER@ in /usr/local/lib, headers in /usr/local/include (source in /software/src/cfitsio)
+#   unit tests:    apptainer exec -B /fred IMG make -C <checkout> tests run-tests

@@ -2,7 +2,7 @@
 #   apptainer exec IMG make tests run-tests
 # Tests run from ./tests so fixture paths are relative to it (fixtures/out/...).
 TEST_CXX      ?= g++
-TEST_CXXFLAGS ?= -std=c++17 -O1 -Wall -I./include -I./tests -I/usr/local/cuda/include -I/usr/local/include
+TEST_CXXFLAGS ?= -std=c++17 -O1 -Wall -Wno-catch-value -I./include -I./tests -I/usr/local/cuda/include -I/usr/local/include
 TEST_LIBS     ?= -L/usr/local/lib -lcfitsio -L/usr/local/cuda/lib64 -lcudart -ldedisp -lpthread
 TEST_BIN_DIR   = ./bin/tests
 TEST_SRCS     := $(wildcard tests/test_*.cpp)
