@@ -1,5 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=peasoup_identity
+#SBATCH --partition=skylake-gpu
 #SBATCH --gres=gpu:p100:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=80G
