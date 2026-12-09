@@ -31,9 +31,10 @@ DEVBIN=$DEV/builds/$TAG/bin/peasoup
 OUT=$DEV/validation/splitjoin_$TAG
 TMP=${JOBFS:-/tmp}/splitjoin
 mkdir -p $OUT $TMP
+PARTS=${PARTS:-lowlat pmps}   # e.g. PARTS=lowlat to rerun one dataset
 INFO=$OUT/info.txt
 SPLIT="$APPT exec -B /fred -B $TMP $PRESTO_IMG python3 -I $REPO/tests/split_sigproc.py"
-echo "dev build $DEVBIN ($COMMIT), node $(hostname), $(date)" | tee $INFO
+echo "dev build $DEVBIN ($COMMIT), node $(hostname), $(date)" | tee -a $INFO   # append: reruns of one part keep earlier results
 
 run() {  # run DATASET TAG args...   (dev binary)
   local ds=$1 tag=$2; shift 2
@@ -49,6 +50,7 @@ same() {  # same DATASET TAG_A TAG_B
 }
 
 # ---- 2-bit LowLat beam, masked once with filedit (as in the identity job)
+if [[ " $PARTS " == *" lowlat "* ]]; then
 UTC=2013-04-01-15:35:14; BEAM=03; DATA=/fred/oz002/surveys/HTRU/lowlat
 SIGPROC_IMG=/fred/oz002/vishnu/LOWLAT/template_bank_cpu_pipeline_new.simg
 cp $DATA/$UTC/$BEAM/$UTC.fil.gz $TMP/ && gunzip -f $TMP/$UTC.fil.gz && chmod u+w $TMP/$UTC.fil
@@ -62,8 +64,10 @@ run lowlat_2bit split3 -i $TMP/ll/p1.fil $TMP/ll/p2.fil $TMP/ll/p3.fil $LL
 grep -E '^Input:|killfile' $OUT/lowlat_2bit/split3/peasoup.log | head -6 | tee -a $INFO
 same lowlat_2bit whole split3
 rm -rf $TMP/$UTC.fil $TMP/ll
+fi
 
 # ---- 1-bit PMPS beam (J1236-6537 discovery beam)
+if [[ " $PARTS " == *" pmps "* ]]; then
 PUTC=1999-07-17-02:29:00; PB=10
 cp /fred/oz002/surveys/PMPS/$PUTC/$PB/$PUTC.fil $TMP/
 $SPLIT split $TMP/$PUTC.fil $TMP/pm --parts 3 | tee -a $INFO
@@ -93,4 +97,5 @@ except Exception as e:
 EOF
 )" | tee -a $INFO
 done
+fi
 echo "done $(date)" | tee -a $INFO
