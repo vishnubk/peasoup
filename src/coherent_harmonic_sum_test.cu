@@ -12,14 +12,28 @@
 //           width and the hit list must agree bit for bit.
 //   fft     Search a PRESTO .fft/.inf pair (as --coherent_sum_dump_fft writes them), write the
 //           raw and sifted hits, and report statistic quantiles in frequency bands.
+//   flood   A threshold far below the noise, so that every trial on every rung is a hit: the
+//           detection list must stop at max_raw_hits, hold the strongest statistics, and
+//           sift and filter in bounded time.
+//   empty   Normalisation of a noise spectrum with a growing fraction of empty bins (top of
+//           the band, or scattered blocks; exactly zero or near zero): the estimate, the
+//           detections it gives, and where the spectrum is declared unusable.
+//   harm    remove_harmonics, frequency-indexed, against the direct comparison with every
+//           kept hit, on random detection lists that contain harmonic families.
+//   accplan Acceleration trials per DM, from the pipeline's AccelerationPlan.
 //
 // Arguments are key=value pairs; see usage().
 
 #include "transforms/coherent_harmonic_sum.hpp"
+#include "utils/utils.hpp"
 #include <cuda_runtime.h>
+#include <chrono>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <complex>
+#include <functional>
+#include <numeric>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -45,7 +59,13 @@ void usage()
     "  interp: samples=64 (random trials per chunk)\n"
     "  noise:  stride=128 (profile sampling) write_fft=STEM (also write the spectrum as .fft/.inf)\n"
     "  chunk:  block_a=262144 block_b=4096 min_snr=5\n"
-    "  fft:    fft=PATH.fft out=STEM fixed_scale=1 bands=0.1,1,10,100,1000 stats=1\n");
+    "  fft:    fft=PATH.fft out=STEM fixed_scale=1 bands=0.1,1,10,100,1000 stats=1\n"
+    "  flood:  min_snr=-1e30 max_raw_hits=N\n"
+    "  empty:  fractions=0,0.01,... pattern=top|blocks fill=0 (power of an empty bin) phase=random|zero\n"
+    "          search=1\n"
+    "  harm:   n=10000 families=200 seed=1\n"
+    "  accplan: nsamps=N tsamp=s cfreq=MHz foff=MHz acc_start acc_end acc_tol=1.1\n"
+    "           acc_pulse_width=64 (us) cdm dm_start dm_end dm_step\n");
 }
 
 std::string get(const Args& a, const std::string& k, const std::string& def)
@@ -81,8 +101,14 @@ CoherentSumConfig config_from(const Args& a)
   c.max_freq = getd(a, "max_freq", 1100.0);
   c.min_snr = (float) getd(a, "min_snr", 8.0);
   c.blocksize = getl(a, "blocksize", COHSUM_DEFAULT_BLOCKSIZE);
+  c.max_raw_hits = getl(a, "max_raw_hits", COHSUM_DEFAULT_MAX_RAW_HITS);
   c.fixed_scale = getd(a, "fixed_scale", 0.0);
   return c;
+}
+
+double seconds_since(const std::chrono::steady_clock::time_point& t0)
+{
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
 // N/2 + 1 bins of white complex Gaussian noise, E|F|^2 = 1.  As in a PRESTO .fft, bin 0 carries
@@ -442,16 +468,11 @@ int run_noise(const Args& a)
     for (const auto& kv : ns.by_fill[r])
       std::printf("pf %d %d %llu %.3f %.3f %.3f\n", cs.rungs()[r].k, kv.first, (unsigned long long) kv.second.n,
                   kv.second.upper_quantile(0.5), kv.second.upper_quantile(0.01), kv.second.upper_quantile(1e-4));
-  // false-alarm levels quoted for CoherentSearch.jl at 8.36M trials per rung
-  const double ref[2][2] = { {1, 6.167}, {4, 5.514} };
-  for (int i = 0; i < 2; i++)
-    for (size_t r = 0; r < cs.rungs().size(); r++)
-      if (cs.rungs()[r].k == (int) ref[i][0]) {
-        const double v = ns.full[r].upper_quantile(1e-5);
-        const double dev = v / ref[i][1] - 1.0;
-        std::printf("fap1e-5 k=%d: %.3f over %llu full trials, quoted %.3f, deviation %+.2f%%\n", (int) ref[i][0], v,
-                    (unsigned long long) ns.full[r].n, ref[i][1], 100 * dev);
-      }
+  // The false-alarm levels are judged against CoherentSearch.jl run on the same spectrum
+  // (write_fft), not here.
+  for (size_t r = 0; r < cs.rungs().size(); r++)
+    std::printf("fap1e-5 k=%d: %.3f over %llu full trials\n", cs.rungs()[r].k, ns.full[r].upper_quantile(1e-5),
+                (unsigned long long) ns.full[r].n);
   std::printf("noise: per-(phase,width) worst |mean| %.4f, worst |sd - 1| %.4f: %s (1%% tolerance)\n",
               worst_mean, worst_sd, pass ? "PASS" : "FAIL");
   cudaFree(d);
@@ -599,6 +620,7 @@ int run_fft(const Args& a)
   std::unique_ptr<BandStats> bs;
   if (stats) bs.reset(new BandStats(cs, edges));
   const double mp = cs.measure_mean_power(d);
+  const CoherentSumSpectrumStatus nst = cs.last_status();
   std::vector<CoherentSumHit> raw;
   std::printf("fft: device memory free %.1f MiB before construction, %.1f MiB after (workspace %.1f MiB, %ld trials per chunk)\n",
               free0 / 1048576.0, free1 / 1048576.0, cs.workspace_bytes() / 1048576.0, cs.blocksize());
@@ -619,14 +641,18 @@ int run_fft(const Args& a)
                 rep, ms / 1000.0, 1e6 * ms / (double) cs.trials_per_spectrum(), raw.size(), fr / 1048576.0,
                 (rep == 0 && stats) ? " (with statistics download)" : "");
   }
-  const std::vector<CoherentSumHit> kept = cs.sift(raw);
+  const std::vector<CoherentSumHit> sifted = cs.sift(raw);
+  const std::vector<CoherentSumHit> kept = cs.remove_periodic(d, sifted);
   CoherentHarmonicSum::write_hits(out + ".raw.txt", raw);
+  CoherentHarmonicSum::write_hits(out + ".sift_noperiodic.txt", sifted);
   CoherentHarmonicSum::write_hits(out + ".sift.txt", kept);
   std::printf("fft: %s N %zu dt %.17g T %.17g\n", path.c_str(), nfft, tsamp, cs.tobs());
   std::printf("fft: min_freq %.17g band_max %.17g fund_max %.17g q %d trials %lld..%lld\n", cfg.min_freq,
               cs.band_max(), cs.fund_max(), cs.q(), (long long) cs.first_trial(), (long long) cs.last_trial());
-  std::printf("fft: median-based mean power of the input %.6f; scale applied %.9g\n", mp, (double) cs.last_scale());
-  std::printf("fft: threshold %.4f: %zu raw hits, %zu sifted\n", cfg.min_snr, raw.size(), kept.size());
+  std::printf("fft: median-based mean power of the input %.6f (empty bins flagged %d, tail ratio %.3f); scale applied %.9g\n",
+              mp, (int) nst.empty_excess, nst.tail_ratio, (double) cs.last_scale());
+  std::printf("fft: threshold %.4f: %zu raw hits, %zu sifted, %zu after the periodic-comb filter\n", cfg.min_snr,
+              raw.size(), sifted.size(), kept.size());
   if (stats) {
     std::printf("\nper-trial statistic by band (Hz, reported frequency k*t/(qT)), scored trials:\n");
     std::printf("k band count q0.5 q0.9 q0.99 q0.999 q1e-4 max\n");
@@ -662,6 +688,263 @@ int run_fft(const Args& a)
   return 0;
 }
 
+// ---------------------------------------------------------------------------------------
+// flood
+// ---------------------------------------------------------------------------------------
+
+// Every scored statistic of every rung.
+struct AllStats : public CoherentSumObserver {
+  std::vector<float> v;
+  void on_stats(const CoherentHarmonicSum& cs, int64_t t0, int n, uint64_t) override {
+    std::vector<float> s(n);
+    for (size_t r = 0; r < cs.rungs().size(); r++) {
+      cuda_ok(cudaMemcpy(s.data(), cs.d_stats((int) r), sizeof(float) * n, cudaMemcpyDeviceToHost), "stats");
+      for (int j = 0; j < n; j++)
+        if (scored(cs.rungs()[r], t0 + j)) v.push_back(s[j]);
+    }
+  }
+};
+
+int run_flood(const Args& a)
+{
+  const size_t nfft = (size_t) getl(a, "nfft", 1L << 22);
+  const double tsamp = getd(a, "tsamp", 64e-6);
+  CoherentSumConfig cfg = config_from(a);
+  cfg.min_snr = (float) getd(a, "min_snr", -1e30);
+  cfg.keep_stats = true;
+  cfg.fixed_scale = 0.0;
+  const std::vector<float2> spec = white_spectrum(nfft, (unsigned long long) getl(a, "seed", 1));
+  cufftComplex* d = upload(spec);
+  CoherentHarmonicSum cs(cfg, nfft, tsamp);
+  AllStats all;
+  std::vector<CoherentSumHit> raw;
+  auto t0 = std::chrono::steady_clock::now();
+  cs.search_raw(d, raw, &all);
+  const double t_search = seconds_since(t0);
+  const CoherentSumSpectrumStatus st = cs.last_status();
+  const size_t cap = (size_t) cfg.max_raw_hits;
+  size_t above = 0;
+  for (float v : all.v) above += v > cfg.min_snr;
+  const size_t expect = std::min(cap, above);
+  bool pass = st.searched && raw.size() == expect && st.truncated == (above > cap);
+  float floor_true = 0;
+  if (above > cap) {
+    std::vector<float> v = all.v;
+    std::nth_element(v.begin(), v.begin() + (cap - 1), v.end(), std::greater<float>());
+    floor_true = v[cap - 1];
+    size_t stronger_all = 0, stronger_kept = 0;
+    float kept_min = INFINITY;
+    for (float x : all.v) stronger_all += x > floor_true;
+    for (const auto& h : raw) { stronger_kept += h.snr > floor_true; kept_min = std::min(kept_min, h.snr); }
+    pass = pass && st.truncation_snr == floor_true && kept_min >= floor_true && stronger_kept == stronger_all;
+    std::printf("flood: %zu scored statistics above %.3g; kept %zu (limit %zu), weakest kept %.6f, true %zu-th largest %.6f; "
+                "all %zu stronger than it kept: %s\n", above, (double) cfg.min_snr, raw.size(), cap,
+                (double) kept_min, cap, (double) floor_true, stronger_all, stronger_kept == stronger_all ? "yes" : "NO");
+  } else {
+    std::printf("flood: %zu scored statistics above %.3g; kept %zu (limit %zu), not truncated\n", above,
+                (double) cfg.min_snr, raw.size(), cap);
+  }
+  t0 = std::chrono::steady_clock::now();
+  const std::vector<CoherentSumHit> sifted = cs.sift(raw);
+  const double t_sift = seconds_since(t0);
+  t0 = std::chrono::steady_clock::now();
+  const std::vector<CoherentSumHit> kept = cs.remove_periodic(d, sifted);
+  const double t_per = seconds_since(t0);
+  std::printf("flood: search %.2f s (statistics downloaded), sift %.3f s -> %zu, periodic filter %.3f s -> %zu\n",
+              t_search, t_sift, sifted.size(), t_per, kept.size());
+  // The kept hits must not depend on the chunk size.
+  const long block_b = getl(a, "block_b", 0);
+  if (block_b > 0) {
+    CoherentSumConfig cb = cfg;
+    cb.blocksize = block_b;
+    cb.keep_stats = false;
+    CoherentHarmonicSum B(cb, nfft, tsamp);
+    std::vector<CoherentSumHit> rb;
+    t0 = std::chrono::steady_clock::now();
+    B.search_raw(d, rb);
+    const double tb = seconds_since(t0);
+    bool same = rb.size() == raw.size();
+    for (size_t i = 0; same && i < raw.size(); i++)
+      same = raw[i].t == rb[i].t && raw[i].k == rb[i].k && raw[i].width == rb[i].width &&
+             std::memcmp(&raw[i].snr, &rb[i].snr, sizeof(float)) == 0;
+    std::printf("flood: blocksize %ld vs %ld (%.2f s): kept hits %s\n", cs.blocksize(), B.blocksize(), tb,
+                same ? "identical" : "DIFFER");
+    pass = pass && same;
+  }
+  std::printf("flood: status truncated=%d truncation_snr=%.6f; %s\n", (int) st.truncated, (double) st.truncation_snr,
+              pass ? "PASS" : "FAIL");
+  cudaFree(d);
+  return pass ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------------------
+// empty
+// ---------------------------------------------------------------------------------------
+
+int run_empty(const Args& a)
+{
+  const size_t nfft = (size_t) getl(a, "nfft", 1L << 22);
+  const double tsamp = getd(a, "tsamp", 64e-6);
+  CoherentSumConfig cfg = config_from(a);
+  cfg.fixed_scale = 0.0;
+  const std::string pattern = get(a, "pattern", "top");
+  const double fill = getd(a, "fill", 0.0);
+  const bool zero_phase = get(a, "phase", "random") == "zero";
+  const bool search = getl(a, "search", 1) != 0;
+  std::vector<double> fractions;
+  {
+    std::stringstream ss(get(a, "fractions", "0,0.001,0.003,0.01,0.03,0.1,0.3,0.5,0.7,0.9,0.95,0.98,0.985,0.99"));
+    std::string tok;
+    while (std::getline(ss, tok, ',')) fractions.push_back(std::atof(tok.c_str()));
+  }
+  const unsigned long long seed = (unsigned long long) getl(a, "seed", 1);
+  const std::vector<float2> base = white_spectrum(nfft, seed);
+  // The normalisation sample, as measure_mean_power takes it.
+  const double T = nfft * tsamp;
+  const int64_t namps = (int64_t) (nfft / 2);
+  int64_t lo = std::max<int64_t>((int64_t) std::ceil(1.0 * T), 16);
+  int64_t count = namps - lo;
+  if (count < 1024) { lo = namps / 2; count = namps - lo; }
+  const int64_t stride = std::max<int64_t>(1, count / (1 << 18));
+  const int nsamp = (int) std::min<int64_t>(count / stride, 1 << 18);
+  const int64_t span = namps - lo;
+  const int64_t nblocks = span / 64;
+  std::vector<int64_t> order(nblocks);
+  std::iota(order.begin(), order.end(), 0);
+  std::mt19937_64 rng(seed + 7);
+  std::shuffle(order.begin(), order.end(), rng);
+  std::uniform_real_distribution<double> ph(0.0, 2.0 * M_PI);
+  CoherentHarmonicSum cs(cfg, nfft, tsamp);
+  std::printf("empty: nfft %zu, sample of %d bins (every %lld-th from bin %lld), pattern %s, empty-bin power %.3g, threshold %.2f\n",
+              nfft, nsamp, (long long) stride, (long long) lo, pattern.c_str(), fill, (double) cfg.min_snr);
+  std::printf("empty: fraction sample_fraction plain_estimate estimate flagged nempty searched hits_plain hits sifted_plain sifted tail_ratio not_noise_like [reason]\n");
+  for (double z : fractions) {
+    std::vector<float2> s = base;
+    std::vector<char> empty(namps + 1, 0);
+    if (pattern == "top") {
+      const int64_t first = namps - (int64_t) std::llround(z * span);
+      for (int64_t b = first; b < namps; b++) empty[b] = 1;
+    } else {
+      const int64_t nb = (int64_t) std::llround(z * nblocks);
+      for (int64_t i = 0; i < nb; i++)
+        for (int64_t b = lo + order[i] * 64; b < lo + order[i] * 64 + 64; b++) empty[b] = 1;
+    }
+    // phase=zero gives every emptied bin the same real amplitude, which is what peasoup's
+    // birdie zapper leaves (it writes 1 + 0i into the dereddened spectrum).
+    for (int64_t b = 0; b < namps; b++)
+      if (empty[b]) {
+        const double amp = std::sqrt(fill), p = zero_phase ? 0.0 : ph(rng);
+        s[b] = make_float2((float) (amp * std::cos(p)), (float) (amp * std::sin(p)));
+      }
+    std::vector<float> samp(nsamp);
+    int in_empty = 0;
+    for (int i = 0; i < nsamp; i++) {
+      const float2 v = s[lo + (int64_t) i * stride];
+      samp[i] = v.x * v.x + v.y * v.y;
+      in_empty += empty[lo + (int64_t) i * stride];
+    }
+    std::sort(samp.begin(), samp.end());
+    const double med = (nsamp % 2) ? samp[nsamp / 2] : 0.5 * ((double) samp[nsamp / 2 - 1] + (double) samp[nsamp / 2]);
+    const double plain = med / std::log(2.0);
+    cufftComplex* d = upload(s);
+    const double est = cs.measure_mean_power(d);
+    const CoherentSumSpectrumStatus st = cs.last_status();
+    long hits_plain = -1, hits = -1, sift_plain = -1, sift_new = -1;
+    if (search) {
+      std::vector<CoherentSumHit> raw;
+      cs.search_raw(d, raw);
+      if (cs.last_status().searched) {
+        hits = (long) raw.size();
+        sift_new = (long) cs.remove_periodic(d, cs.sift(raw)).size();
+      }
+      if (plain > 0) {
+        CoherentSumConfig c2 = cfg;
+        c2.fixed_scale = 1.0 / std::sqrt(plain);    // the normalisation without the empty-bin test
+        CoherentHarmonicSum old(c2, nfft, tsamp);
+        std::vector<CoherentSumHit> r2;
+        old.search_raw(d, r2);
+        hits_plain = (long) r2.size();
+        sift_plain = (long) old.remove_periodic(d, old.sift(r2)).size();
+      }
+    }
+    std::printf("em %.4f %.4f %.5f %.5f %d %d %d %ld %ld %ld %ld %.2f %d %s\n", z, (double) in_empty / nsamp, plain, est,
+                (int) st.empty_excess, st.nempty, (int) (est > 0), hits_plain, hits, sift_plain, sift_new,
+                st.tail_ratio, (int) st.not_noise_like,
+                st.skip_reason.empty() ? "" : ("[" + st.skip_reason + "]").c_str());
+    cudaFree(d);
+  }
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------
+// harm
+// ---------------------------------------------------------------------------------------
+
+int run_harm(const Args& a)
+{
+  const long n = getl(a, "n", 10000);
+  const long families = getl(a, "families", 200);
+  std::mt19937_64 rng((unsigned long long) getl(a, "seed", 1));
+  std::uniform_real_distribution<double> u01(0.0, 1.0);
+  std::vector<CoherentSumHit> c;
+  auto add = [&](double r, double snr) {
+    CoherentSumHit h;
+    h.t = 0; h.k = 1; h.nharm = 60; h.nbins = 120; h.width = 1;
+    h.snr = (float) snr; h.r = r; h.freq = r / 1000.0;
+    c.push_back(h);
+  };
+  // Families: a fundamental and members near (n/m) times it, inside and just outside the
+  // 0.25-bin tolerance, so that both outcomes of the rule are exercised.
+  for (long f = 0; f < families && (long) c.size() < n; f++) {
+    const double r0 = 1000.0 + u01(rng) * 2e5, s0 = 10.0 + 90.0 * u01(rng);
+    add(r0, s0);
+    for (int j = 0; j < 30 && (long) c.size() < n; j++) {
+      const int num = 1 + (int) (u01(rng) * 20), den = 1 + (int) (u01(rng) * 20);
+      add(r0 * num / den + (u01(rng) - 0.5) * 0.7, s0 * (0.1 + 0.9 * u01(rng)));
+    }
+  }
+  while ((long) c.size() < n) add(800.0 + u01(rng) * 1e6, 8.0 + 12.0 * u01(rng));
+  std::stable_sort(c.begin(), c.end(), [](const CoherentSumHit& x, const CoherentSumHit& y) { return x.freq < y.freq; });
+  auto t0 = std::chrono::steady_clock::now();
+  const std::vector<CoherentSumHit> fast = CoherentHarmonicSum::remove_harmonics(c);
+  const double t_fast = seconds_since(t0);
+  t0 = std::chrono::steady_clock::now();
+  const std::vector<CoherentSumHit> direct = CoherentHarmonicSum::remove_harmonics_direct(c);
+  const double t_direct = seconds_since(t0);
+  bool same = fast.size() == direct.size();
+  for (size_t i = 0; same && i < fast.size(); i++) same = fast[i].r == direct[i].r && fast[i].snr == direct[i].snr;
+  std::printf("harm: %zu hits (%ld families): indexed %zu kept in %.3f s, direct %zu kept in %.3f s: %s\n", c.size(),
+              families, fast.size(), t_fast, direct.size(), t_direct, same ? "IDENTICAL" : "DIFFER");
+  return same ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------------------
+// accplan
+// ---------------------------------------------------------------------------------------
+
+int run_accplan(const Args& a)
+{
+  // The pipeline passes these as floats: tsamp, centre frequency and channel width from the
+  // header (MHz converted to Hz), the pulse width in seconds.
+  AccelerationPlan plan((float) getd(a, "acc_start", -5.0), (float) getd(a, "acc_end", 5.0),
+                        (float) getd(a, "acc_tol", 1.1), (float) (getd(a, "acc_pulse_width", 64.0) * 1e-6),
+                        (size_t) getl(a, "nsamps", 1L << 26), (float) getd(a, "tsamp", 64e-6),
+                        (float) getd(a, "cfreq", 1400.0) * 1e6f, (float) getd(a, "foff", -1.0) * 1e6f);
+  const float cdm = (float) getd(a, "cdm", 0.0);
+  const double d0 = getd(a, "dm_start", 0.0), d1 = getd(a, "dm_end", 0.0), ds = getd(a, "dm_step", 1.0);
+  long total = 0, ndm = 0, lo = LONG_MAX, hi = 0;
+  std::vector<float> acc;
+  for (long i = 0; d0 + i * ds <= d1 + 1e-9; i++) {
+    const float dm = (float) (d0 + i * ds);
+    plan.generate_accel_list(dm, cdm, acc);
+    std::printf("accplan dm %.4f trials %zu step %.6g\n", dm, acc.size(), (double) plan.accel_step(dm, cdm));
+    total += (long) acc.size(); ndm++;
+    lo = std::min(lo, (long) acc.size()); hi = std::max(hi, (long) acc.size());
+  }
+  std::printf("accplan: %ld DMs, %ld acceleration trials in all, %ld to %ld per DM\n", ndm, total, lo, hi);
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -680,6 +963,10 @@ int main(int argc, char** argv)
     if (mode == "noise") return run_noise(a);
     if (mode == "chunk") return run_chunk(a);
     if (mode == "fft") return run_fft(a);
+    if (mode == "flood") return run_flood(a);
+    if (mode == "empty") return run_empty(a);
+    if (mode == "harm") return run_harm(a);
+    if (mode == "accplan") return run_accplan(a);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());
     return 2;

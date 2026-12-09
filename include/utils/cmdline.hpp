@@ -4,6 +4,15 @@
 #include <vector>
 #include <iostream>
 
+// The bundled TCLAP reports a parse failure itself and exits from inside CmdLine::parse.
+// This output hands the failure back to the caller instead, so that every option error
+// leaves through the same path: one "Error:" line on stderr and a non-zero exit status.
+// Help and version output are unchanged.
+class ReturnParseFailure : public TCLAP::StdOutput {
+public:
+  virtual void failure(TCLAP::CmdLineInterface&, TCLAP::ArgException& e) { throw e; }
+};
+
 struct CmdLineOptions {
   std::string infilename;
   std::string outdir;
@@ -99,9 +108,11 @@ std::string get_default_ffa_output_filename()
 
 bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
 {
+  ReturnParseFailure parse_output;
   try
     {
       TCLAP::CmdLine cmd("Peasoup - a GPU pulsar search pipeline that performs Polynomial and Keplerian parameter searches", ' ', "2.0");
+      cmd.setOutput(&parse_output);
 
       TCLAP::ValueArg<std::string> arg_infilename("i", "inputfile",
 						  "File to process (.fil)",
@@ -246,8 +257,9 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
           "How harmonics are combined when searching each spectrum: incoherent (sum of powers, the classic method) "
           "or coherent (sum of complex amplitudes with their phases, after Ransom 2026). The coherent harmonic sum "
           "searches --min_freq to --max_freq, ignores -n, and writes its detections to overview.xml with snr and "
-          "sigma set to the coherent statistic. Its detections are sifted for duplicates and harmonics; the "
-          "periodic-comb filter of CoherentSearch.jl is not applied",
+          "sigma set to the coherent statistic. Each spectrum's detections are sifted as CoherentSearch.jl does: "
+          "duplicates, then harmonics, then periodic combs (detections whose power sits in a few high harmonics, "
+          "such as a subharmonic of a bright pulsar)",
           false, "incoherent", &harmonic_sum_constraint, cmd);
       TCLAP::ValueArg<int> arg_coherent_sum_nharms("", "coherent_sum_nharms",
           "Coherent harmonic sum: harmonics summed per trial fundamental (2-64)",
@@ -389,8 +401,12 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
 
 
     }catch (TCLAP::ArgException &e) {
-    std::cerr << "Error: " << e.error() << " for arg " << e.argId()
-              << std::endl;
+    // argId() is "Argument: <name>", or blank when the error is not tied to one argument.
+    std::string id = e.argId();
+    std::cerr << "Error: " << e.error();
+    if (id.find_first_not_of(' ') != std::string::npos)
+      std::cerr << " (" << id << ")";
+    std::cerr << "; run with --help for the list of options" << std::endl;
     return false;
   }
   return true;

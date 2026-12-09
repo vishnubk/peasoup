@@ -18,6 +18,7 @@
 #include <cstring>
 #include <fstream>
 #include <numeric>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -29,6 +30,24 @@ const int kBoxcarBlock = 64;    // trials per boxcar block
 const int kWtabStride = COHSUM_TAPS + 1;  // odd row stride: distinct residues hit distinct banks
 const long kMinPlanBatch = 4096;
 const int kNormSamples = 1 << 18;
+// Normalisation: the cut below which sampled bins are tested for being empty, as a fraction of
+// the noise scale (noise puts 9.5% of its bins there); at least this many bins must lie above
+// it; the rank of the sample that sets the upper-tail scale; and the factor by which that
+// sample may exceed what noise of the measured mean gives before the spectrum is reported.
+const double kEmptyLevel = 0.1;
+const int kMinNormSamples = 4096;
+const int kTailRank = 64;
+const double kTailWarn = 3.0;
+
+// The periodic-comb filter (candidate.jl, PRESTO's CS_PERIODIC_* defaults).
+const int kPeriodicTaps = 64;           // interpolation kernel of candidate_harmonics
+const int kPeriodicMaxWindows = 4096;   // spectrum windows gathered per device round trip
+const int kPeriodicNlow = 4;
+const int kPeriodicMinHarm = 7;
+const double kPeriodicRatio = 8.0;
+const int kPeriodicMinDiv = 5;
+const double kPeriodicKeepFrac = 0.7;
+const int kPeriodicWidths[] = {1, 2, 3, 4, 6};
 
 struct CohSumRawHit {
   int i;       // trial index within the chunk
@@ -214,6 +233,22 @@ __global__ void cohsum_gather_power_kernel(const float2* __restrict__ spec, long
   }
 }
 
+// Copy windows of len consecutive bins, window w starting at bin start[w], into out.  Bin 0
+// is given the Nyquist term as its imaginary part, as a PRESTO .fft packs it.
+__global__ void cohsum_gather_windows_kernel(const float2* __restrict__ spec, long long nyquist,
+                                             const int* __restrict__ start, int nwin, int len,
+                                             float2* __restrict__ out)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < nwin * len) {
+    const int w = i / len;
+    const long long b = (long long) start[w] + (i - w * len);
+    float2 v = spec[b];
+    if (b == 0) v.y = spec[nyquist].x;
+    out[i] = v;
+  }
+}
+
 void check_cufft(cufftResult r, const char* what)
 {
   if (r != CUFFT_SUCCESS) {
@@ -257,6 +292,48 @@ bool harmonically_related(double r1, double r2, int numharm, double tol)
     if (std::fabs(m * hi - n * lo) <= tol * m) return true;
   }
   return false;
+}
+
+// sin(pi x) and cos(pi x) with the argument reduced exactly, so that they are exactly 0 and
+// +-1 at integers and half-integers, as Julia's sinpi/cospi are.
+double sinpi_d(double x)
+{
+  double y = std::fmod(x, 2.0);                   // exact, in (-2, 2)
+  if (y > 1.0) y -= 2.0;
+  else if (y < -1.0) y += 2.0;                    // [-1, 1], exact
+  const double s = y < 0 ? -1.0 : 1.0;
+  double a = std::fabs(y);
+  if (a > 0.5) a = 1.0 - a;                       // sin(pi(1 - a)) = sin(pi a), exact
+  if (a == 0.0) return 0.0;
+  return s * (a <= 0.25 ? std::sin(M_PI * a) : std::cos(M_PI * (0.5 - a)));
+}
+
+double cospi_d(double x)
+{
+  double a = std::fabs(std::fmod(x, 2.0));        // [0, 2), exact
+  if (a > 1.0) a = 2.0 - a;                       // [0, 1], exact
+  double s = 1.0;
+  if (a > 0.5) { a = 1.0 - a; s = -1.0; }         // cos(pi a) = -cos(pi(1 - a))
+  if (a == 0.5) return 0.0;
+  return s * (a <= 0.25 ? std::cos(M_PI * a) : std::sin(M_PI * (0.5 - a)));
+}
+
+// Julia's sinc: the Taylor series below 1e-3, sinpi(x)/(pi x) above.
+double sinc_d(double x)
+{
+  if (x == 0.0) return 1.0;
+  if (std::fabs(x) < 1e-3) {
+    const double x2 = x * x;
+    const double pi2 = M_PI * M_PI;
+    return 1.0 + x2 * (-pi2 / 6.0 + x2 * ((pi2 * pi2) / 120.0));
+  }
+  return sinpi_d(x) / (M_PI * x);
+}
+
+int gcd_int(int a, int b)
+{
+  while (b) { const int t = a % b; a = b; b = t; }
+  return a;
 }
 
 }  // namespace
@@ -337,7 +414,7 @@ CoherentHarmonicSum::CoherentHarmonicSum(const CoherentSumConfig& cfg, size_t ff
     fund_max_(0), band_max_(0), t_first_(0), t_last_(-1), nprof_(0), ws_bytes_(0),
     d_fftwork_(0), d_wtab_(0), d_atab_(0), d_hits_(0), d_nhits_(0), hit_capacity_(0),
     samp_lo_(0), samp_stride_(1), nsamp_(0), d_samp_(0), d_samp_sorted_(0), d_sort_tmp_(0),
-    sort_tmp_bytes_(0), last_mean_power_(0), last_scale_(0)
+    sort_tmp_bytes_(0), last_mean_power_(0), last_scale_(0), d_win_start_(0), d_win_(0)
 {
   if (cfg_.nharms < 2 || cfg_.nharms > COHSUM_MAX_HARMS)
     throw std::runtime_error("coherent harmonic sum: nharms must be between 2 and 64");
@@ -514,6 +591,7 @@ size_t CoherentHarmonicSum::allocate(long nprof, bool dry_run, size_t* fft_work_
   size_t sort_bytes = 0;
   cub::DeviceRadixSort::SortKeys((void*) 0, sort_bytes, (float*) 0, (float*) 0, nsamp);
   bytes += 2 * sizeof(float) * nsamp + sort_bytes;
+  bytes += (sizeof(int) + sizeof(float2) * kPeriodicTaps) * kPeriodicMaxWindows;
 
   if (dry_run) {
     for (auto& v : plans) for (cufftHandle h : v) cufftDestroy(h);
@@ -544,6 +622,8 @@ size_t CoherentHarmonicSum::allocate(long nprof, bool dry_run, size_t* fft_work_
   cudaMalloc((void**) &d_samp_sorted_, sizeof(float) * nsamp);
   sort_tmp_bytes_ = sort_bytes;
   cudaMalloc(&d_sort_tmp_, std::max<size_t>(sort_bytes, 16));
+  cudaMalloc((void**) &d_win_start_, sizeof(int) * kPeriodicMaxWindows);
+  cudaMalloc((void**) &d_win_, sizeof(float2) * kPeriodicTaps * kPeriodicMaxWindows);
   check_cuda("allocating the workspace");
   return bytes;
 }
@@ -565,8 +645,11 @@ void CoherentHarmonicSum::release()
   if (d_samp_) cudaFree(d_samp_);
   if (d_samp_sorted_) cudaFree(d_samp_sorted_);
   if (d_sort_tmp_) cudaFree(d_sort_tmp_);
+  if (d_win_start_) cudaFree(d_win_start_);
+  if (d_win_) cudaFree(d_win_);
   d_fftwork_ = d_hits_ = d_sort_tmp_ = 0;
   d_nhits_ = 0; d_wtab_ = 0; d_atab_ = 0; d_samp_ = d_samp_sorted_ = 0;
+  d_win_start_ = 0; d_win_ = 0;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -579,24 +662,91 @@ void CoherentHarmonicSum::release()
 // measured.  Noise powers are exponential, so median/ln 2 estimates the mean while being
 // insensitive to a bright pulsar or RFI in the sample.  2^18 samples give ~0.3% scatter in
 // the power, ~0.14% in the amplitude scale.
+//
+// Empty bins (zero-filled, zapped to zero or to a tiny value upstream) pull the median down and
+// would inflate every statistic: a tenth of the sample empty already lowers the estimate by
+// 15%, and with half of it empty the median is the empty level itself.  They are found with a
+// cut tau = kEmptyLevel * ref, where ref is the larger of the plain estimate and the upper-tail
+// scale (the R-th largest sample, R = kTailRank, is mean * ln(n/R) for noise; with a fraction f
+// of the sample empty it is mean * ln((1-f)n/R), still at least half the noise scale while
+// kMinNormSamples bins carry power).  For exponential powers the bins above any cut are
+// tau + Exp(mean), so the median of the bins above tau gives the mean however many bins lie
+// below, and it predicts how many noise bins should lie below: (count above) * (exp(tau/mean)
+// - 1).  More than that (six standard deviations) means empty bins; the spectrum is then
+// normalised by the estimate from above the cut.  Otherwise it takes the plain median, so a
+// clean spectrum's normalisation is unchanged.  The estimate holds until fewer than
+// kMinNormSamples bins lie above the cut (98.4% of a 2^18-bin sample empty); beyond that, or
+// if the sample is not finite, the spectrum is reported as unusable.  Bins with power above
+// the cut but below the noise level (a filtered band edge, for instance) are not removed and
+// bias the estimate low; when the bias is large the upper tail sits well above what noise of
+// the measured mean gives, and the spectrum is flagged as not noise-like (searched, reported).
 double CoherentHarmonicSum::measure_mean_power(const cufftComplex* d_spectrum)
 {
+  status_ = CoherentSumSpectrumStatus();
   const int threads = 256;
   cohsum_gather_power_kernel<<<(nsamp_ + threads - 1) / threads, threads>>>(
       reinterpret_cast<const float2*>(d_spectrum), samp_lo_, samp_stride_, nsamp_, d_samp_);
   size_t tmp = sort_tmp_bytes_;
   cub::DeviceRadixSort::SortKeys(d_sort_tmp_, tmp, d_samp_, d_samp_sorted_, nsamp_);
-  float mid[2];
-  const int h = nsamp_ / 2;
-  if (nsamp_ % 2) {
-    cudaMemcpy(mid, d_samp_sorted_ + h, sizeof(float), cudaMemcpyDeviceToHost);
-    mid[1] = mid[0];
-  } else {
-    cudaMemcpy(mid, d_samp_sorted_ + h - 1, 2 * sizeof(float), cudaMemcpyDeviceToHost);
-  }
+  h_samp_.resize(nsamp_);
+  cudaMemcpy(h_samp_.data(), d_samp_sorted_, sizeof(float) * nsamp_, cudaMemcpyDeviceToHost);
   check_cuda("normalisation");
-  const double median = 0.5 * ((double) mid[0] + (double) mid[1]);
-  return median / std::log(2.0);
+  const float* s = h_samp_.data();
+  const int n = nsamp_;
+  status_.nsamples = n;
+
+  int nonfinite = 0;
+  for (int i = 0; i < n; i++) nonfinite += !std::isfinite(s[i]);
+  if (nonfinite) {
+    std::ostringstream m;
+    m << nonfinite << " of " << n << " sampled bins are not finite";
+    status_.skip_reason = m.str();
+    return 0.0;
+  }
+  auto median = [&](int lo, int cnt) {
+    const int h = lo + cnt / 2;
+    return (cnt % 2) ? (double) s[h] : 0.5 * ((double) s[h - 1] + (double) s[h]);
+  };
+  const double ln2 = std::log(2.0);
+  const double plain = median(0, n) / ln2;
+  // Noise of mean mu puts the rank-th largest of n samples at mu * ln(n / rank).
+  const int rank = std::max(1, std::min(kTailRank, n / 256));
+  const double tail_level = (double) s[n - rank];
+  const double tail_expect = std::log((double) n / rank);
+  const double ref = std::max(plain, tail_level / tail_expect);
+  if (!(ref > 0)) {
+    std::ostringstream r;
+    r << "more than " << n - rank << " of " << n << " sampled bins have zero power";
+    status_.skip_reason = r.str();
+    return 0.0;
+  }
+  const double tau = (double) (float) (kEmptyLevel * ref);
+  const int nlow = (int) (std::lower_bound(s, s + n, (float) tau) - s);
+  const int nabove = n - nlow;
+  const double above = nabove > 0 ? (median(nlow, nabove) - tau) / ln2 : 0.0;
+  const double expected = above > 0 ? nabove * std::expm1(tau / above) : 0.0;
+  double mean = plain;
+  if (nlow > expected + 6.0 * std::sqrt(expected) + 8.0) {
+    status_.nempty = nlow - (int) std::lround(expected);
+    status_.empty_excess = true;
+    const int need = std::min(kMinNormSamples, n / 4);
+    if (nabove < need) {
+      std::ostringstream r;
+      r << "only " << nabove << " of " << n << " sampled bins carry power (at least " << need
+        << " are needed)";
+      status_.skip_reason = r.str();
+      return 0.0;
+    }
+    mean = above;
+  }
+  if (!(mean > 0)) {
+    status_.skip_reason = "the sampled bins have zero median power";
+    return 0.0;
+  }
+  status_.tail_ratio = tail_level / (mean * tail_expect);
+  status_.not_noise_like = status_.tail_ratio > kTailWarn;
+  status_.mean_power = mean;
+  return mean;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -621,17 +771,42 @@ void CoherentHarmonicSum::search_raw(const cufftComplex* d_spectrum, std::vector
 {
   float scale;
   if (cfg_.fixed_scale > 0) {
+    status_ = CoherentSumSpectrumStatus();
     last_mean_power_ = 1.0 / (cfg_.fixed_scale * cfg_.fixed_scale);
+    status_.mean_power = last_mean_power_;
     scale = (float) cfg_.fixed_scale;
   } else {
     last_mean_power_ = measure_mean_power(d_spectrum);
-    if (!(last_mean_power_ > 0))
-      throw std::runtime_error("coherent harmonic sum: the spectrum has zero median power");
+    if (!(last_mean_power_ > 0)) {
+      last_scale_ = 0.0f;
+      return;    // status_ says why
+    }
     scale = (float) (1.0 / std::sqrt(last_mean_power_));
   }
   last_scale_ = scale;
+  status_.searched = true;
 
+  // Each chunk's hit buffer holds one hit per trial and rung, so it cannot overflow; the list
+  // for the whole spectrum can grow without bound when the threshold is far below the noise
+  // or the spectrum is full of RFI.  Past twice the limit it is cut to the strongest
+  // max_raw_hits, and the device threshold raised to the weakest of those, which also stops
+  // the weaker hits of later chunks from being copied back at all.
+  // Ties are broken by trial and rung, and hits equal to the weakest kept are still copied
+  // back, so the hits kept do not depend on how the trials were chunked.
+  const size_t cap = (size_t) std::max<long>(1, cfg_.max_raw_hits);
+  float thresh = cfg_.min_snr;
   const size_t first = raw.size();
+  auto keep_strongest = [&]() {
+    std::nth_element(raw.begin() + first, raw.begin() + first + (cap - 1), raw.end(),
+                     [](const CoherentSumHit& x, const CoherentSumHit& y) {
+                       if (x.snr != y.snr) return x.snr > y.snr;
+                       return x.t != y.t ? x.t < y.t : x.k < y.k;
+                     });
+    raw.resize(first + cap);
+    status_.truncated = true;
+    status_.truncation_snr = raw[first + cap - 1].snr;
+    thresh = std::max(thresh, std::nextafter(status_.truncation_snr, -INFINITY));
+  };
   int64_t t = t_first_;
   size_t bi = 0;
   while (t <= t_last_) {
@@ -642,16 +817,19 @@ void CoherentHarmonicSum::search_raw(const cufftComplex* d_spectrum, std::vector
     bool needed = false;
     for (const auto& r : rungs_)
       needed = needed || (std::max(t, r.a0) <= std::min(end, r.a1)) || (std::max(t, r.b0) <= std::min(end, r.b1));
-    if (needed) search_chunk(d_spectrum, scale, t, (int) (end - t + 1), raw, obs);
+    if (needed) search_chunk(d_spectrum, scale, t, (int) (end - t + 1), thresh, raw, obs);
+    if (raw.size() - first > 2 * cap) keep_strongest();
     t = end + 1;
   }
+  if (raw.size() - first > cap) keep_strongest();
   std::sort(raw.begin() + first, raw.end(), [](const CoherentSumHit& x, const CoherentSumHit& y) {
     return x.t != y.t ? x.t < y.t : x.k < y.k;
   });
 }
 
 void CoherentHarmonicSum::search_chunk(const cufftComplex* d_spectrum, float scale, int64_t t0, int n,
-                                       std::vector<CoherentSumHit>& raw, CoherentSumObserver* obs)
+                                       float thresh, std::vector<CoherentSumHit>& raw,
+                                       CoherentSumObserver* obs)
 {
   // Which harmonics have their window inside the spectrum: the chunk boundaries make this
   // the same for every trial of the chunk, which the check below asserts.
@@ -725,7 +903,7 @@ void CoherentHarmonicSum::search_chunk(const cufftComplex* d_spectrum, float sca
     bp.stride = rg.nbins + bp.wmax + 1;
     if (bp.stride % 2 == 0) bp.stride++;
     bp.a0 = rg.a0; bp.a1 = rg.a1; bp.b0 = rg.b0; bp.b1 = rg.b1;
-    bp.thresh = cfg_.min_snr;
+    bp.thresh = thresh;
     bp.rung = (int) r;
     bp.stat = d_stat_[r];
     bp.bestw = d_bestw_[r];
@@ -788,15 +966,18 @@ std::vector<CoherentSumHit> CoherentHarmonicSum::sift(const std::vector<Coherent
   }
   dedup.push_back(best);
   std::stable_sort(dedup.begin(), dedup.end(), [](const CoherentSumHit& a, const CoherentSumHit& b) { return a.freq < b.freq; });
+  return remove_harmonics(dedup);
+}
 
-  const int numharm = 16;
-  const double tol = 0.25;
-  std::vector<size_t> ord2(dedup.size());
-  std::iota(ord2.begin(), ord2.end(), 0);
-  std::stable_sort(ord2.begin(), ord2.end(), [&](size_t a, size_t b) { return dedup[a].snr > dedup[b].snr; });
+std::vector<CoherentSumHit> CoherentHarmonicSum::remove_harmonics_direct(const std::vector<CoherentSumHit>& sorted,
+                                                                        int numharm, double tol)
+{
+  std::vector<size_t> order(sorted.size());
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return sorted[a].snr > sorted[b].snr; });
   std::vector<CoherentSumHit> kept;
-  for (size_t idx : ord2) {
-    const CoherentSumHit& c = dedup[idx];
+  for (size_t idx : order) {
+    const CoherentSumHit& c = sorted[idx];
     bool related = false;
     for (const auto& k : kept)
       if (harmonically_related(c.r, k.r, numharm, tol)) { related = true; break; }
@@ -804,6 +985,185 @@ std::vector<CoherentSumHit> CoherentHarmonicSum::sift(const std::vector<Coherent
   }
   std::stable_sort(kept.begin(), kept.end(), [](const CoherentSumHit& a, const CoherentSumHit& b) { return a.freq < b.freq; });
   return kept;
+}
+
+// harmonically_related(c, k) holds when, for some m and n = round(m hi/lo) up to numharm,
+// |m hi - n lo| <= tol m.  With k the higher, that puts k within tol of (n/m) c; with k the
+// lower, within tol m/n of (m/n) c.  Both windows depend only on the ratio n/m, so the
+// kept hits are looked up, by frequency, in the windows of every reduced fraction and only
+// those found are tested with the exact rule.  The result is the same as testing them all.
+std::vector<CoherentSumHit> CoherentHarmonicSum::remove_harmonics(const std::vector<CoherentSumHit>& sorted,
+                                                                 int numharm, double tol)
+{
+  std::vector<std::pair<int, int>> ratios;   // (n, m), reduced
+  for (int n = 1; n <= std::max(numharm, 1); n++)
+    for (int m = 1; m <= std::max(numharm, 1); m++)
+      if (gcd_int(n, m) == 1) ratios.push_back(std::make_pair(n, m));
+  std::vector<size_t> order(sorted.size());
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return sorted[a].snr > sorted[b].snr; });
+  std::vector<CoherentSumHit> kept;
+  std::multiset<double> kept_r;
+  for (size_t idx : order) {
+    const CoherentSumHit& c = sorted[idx];
+    bool related = false;
+    for (size_t j = 0; !related && j < ratios.size(); j++) {
+      const double n = ratios[j].first, m = ratios[j].second;
+      const double centre[2] = {n / m * c.r, m / n * c.r};
+      const double half[2] = {tol, tol * m / n};
+      for (int s = 0; !related && s < 2; s++) {
+        const double slack = 1e-6 + 1e-12 * std::fabs(centre[s]);
+        auto it = kept_r.lower_bound(centre[s] - half[s] - slack);
+        for (; it != kept_r.end() && *it <= centre[s] + half[s] + slack; ++it)
+          if (harmonically_related(c.r, *it, numharm, tol)) { related = true; break; }
+      }
+    }
+    if (!related) {
+      kept.push_back(c);
+      kept_r.insert(c.r);
+    }
+  }
+  std::stable_sort(kept.begin(), kept.end(), [](const CoherentSumHit& a, const CoherentSumHit& b) { return a.freq < b.freq; });
+  return kept;
+}
+
+// ---------------------------------------------------------------------------------------
+// Periodic-comb filter (remove_periodic, candidate_harmonics and comb_snr of candidate.jl)
+// ---------------------------------------------------------------------------------------
+
+// fourier_interp(r, amps, 64): sum over the 64 bins F-31 .. F+32, F = floor(r + 1e-15), of
+// conj(sinc(o) e^{i pi o}) times the bin, o = (r mod 1) - (j - 31) for the j-th bin.
+void CoherentHarmonicSum::periodic_interp(double r, const float2* window, double* re, double* im)
+{
+  const double dr = std::fmod(r, 1.0);
+  double sr = 0.0, si = 0.0;
+  for (int j = 0; j < kPeriodicTaps; j++) {
+    const double o = dr - (double) (j - (kPeriodicTaps / 2 - 1));
+    const double sc = sinc_d(o);
+    const double cr = sc * cospi_d(o), ci = sc * sinpi_d(o);
+    const double br = window[j].x, bi = window[j].y;
+    sr += cr * br - (-ci) * bi;
+    si += cr * bi + (-ci) * br;
+  }
+  *re = sr;
+  *im = si;
+}
+
+double CoherentHarmonicSum::comb_snr(const std::vector<double>& re, const std::vector<double>& im, int d)
+{
+  const int H = (int) re.size();
+  const int nb = 2 * H;
+  double best = -INFINITY;
+  if (H == 0) return best;
+  // e^{2 pi i h j / nb} = e^{i pi (h j mod 2H) / H}
+  std::vector<double> cs(nb), sn(nb);
+  for (int i = 0; i < nb; i++) {
+    cs[i] = cospi_d((double) i / H);
+    sn[i] = sinpi_d((double) i / H);
+  }
+  std::vector<double> prof(nb, 0.0);
+  for (int h = 1; h <= H; h++) {
+    if (d != 0 && h % d == 0) continue;
+    const double ar = re[h - 1], ai = im[h - 1], g = h < H ? 2.0 : 1.0;
+    for (int j = 0; j < nb; j++) {
+      const int a = (int) (((int64_t) h * j) % nb);
+      prof[j] += g * (ar * cs[a] - ai * sn[a]);
+    }
+  }
+  for (int w : kPeriodicWidths) {
+    if (!(w < nb)) break;
+    double var = 0.0;
+    for (int h = 1; h <= H; h++) {
+      if (d != 0 && h % d == 0) continue;
+      const double q = sinpi_d((double) (h * w) / nb) / sinpi_d((double) h / nb);
+      var += (h < H ? 2.0 : 0.5) * q * q;
+    }
+    if (!(var > 0)) continue;
+    double sw = 0.0;
+    for (int t = 0; t < w; t++) sw += prof[t];
+    double top = sw;
+    for (int j = 1; j < nb; j++) {
+      sw += prof[(j + w - 1) % nb] - prof[j - 1];
+      if (sw > top) top = sw;
+    }
+    best = std::max(best, top / std::sqrt(var));
+  }
+  return best;
+}
+
+// A detection is flagged when its strongest harmonic is number toph >= kPeriodicMinHarm and
+// has more than kPeriodicRatio times the power of each of harmonics 1..kPeriodicNlow, and
+// dropped only if, for a divisor d >= kPeriodicMinDiv of toph, refolding without the
+// multiples of d leaves less than kPeriodicKeepFrac of the statistic: a d-peak comb falls to
+// noise, a pulse keeps about sqrt(1 - 1/d) of it.  Harmonics are taken at the detection's
+// own frequency and harmonic count, stopping at the first whose window leaves the spectrum.
+// The spectrum is the one last searched, scaled as the search scaled it.
+std::vector<CoherentSumHit> CoherentHarmonicSum::remove_periodic(const cufftComplex* d_spectrum,
+                                                                const std::vector<CoherentSumHit>& cands)
+{
+  struct Job { size_t cand; int nwin; size_t first; };
+  std::vector<char> keep(cands.size(), 1);
+  const float scale = last_scale_ > 0 ? last_scale_ : 1.0f;
+  const double nhalf = (double) (N_ / 2);
+  const int m2 = kPeriodicTaps / 2;
+  std::vector<int> starts;
+  size_t i = 0;
+  while (i < cands.size()) {
+    std::vector<Job> jobs;
+    h_win_start_.clear();
+    while (i < cands.size()) {
+      const CoherentSumHit& c = cands[i];
+      if (!(c.nharm >= kPeriodicMinHarm && c.r > 0)) { i++; continue; }
+      starts.clear();
+      for (int h = 1; h <= c.nharm; h++) {
+        const double rh = c.r * h;
+        const int64_t rint = (int64_t) std::floor(rh + 1e-15) + 1;
+        if (!(rint - m2 >= 0 && rint + m2 <= namps_ && rh < nhalf)) break;
+        starts.push_back((int) (rint - m2));
+      }
+      if (!jobs.empty() && h_win_start_.size() + starts.size() > (size_t) kPeriodicMaxWindows) break;
+      jobs.push_back(Job{i, (int) starts.size(), h_win_start_.size()});
+      h_win_start_.insert(h_win_start_.end(), starts.begin(), starts.end());
+      i++;
+    }
+    const int nwin = (int) h_win_start_.size();
+    h_win_.resize((size_t) nwin * kPeriodicTaps);
+    if (nwin > 0) {
+      cudaMemcpy(d_win_start_, h_win_start_.data(), sizeof(int) * nwin, cudaMemcpyHostToDevice);
+      const int nval = nwin * kPeriodicTaps, threads = 256;
+      cohsum_gather_windows_kernel<<<(nval + threads - 1) / threads, threads>>>(
+          reinterpret_cast<const float2*>(d_spectrum), (long long) namps_, d_win_start_, nwin,
+          kPeriodicTaps, d_win_);
+      cudaMemcpy(h_win_.data(), d_win_, sizeof(float2) * nval, cudaMemcpyDeviceToHost);
+      check_cuda("periodic filter windows");
+      for (auto& v : h_win_) { v.x *= scale; v.y *= scale; }
+    }
+    for (const Job& jb : jobs) {
+      const CoherentSumHit& c = cands[jb.cand];
+      std::vector<double> re(jb.nwin), im(jb.nwin);
+      double lowmax = 0.0, topmax = 0.0;
+      int toph = 0;
+      for (int w = 0; w < jb.nwin; w++) {
+        const int h = w + 1;
+        periodic_interp(c.r * h, &h_win_[(jb.first + w) * kPeriodicTaps], &re[w], &im[w]);
+        const double pw = re[w] * re[w] + im[w] * im[w];
+        if (h <= kPeriodicNlow && pw > lowmax) lowmax = pw;
+        if (pw > topmax) { topmax = pw; toph = h; }
+      }
+      if (!(toph >= kPeriodicMinHarm && topmax > kPeriodicRatio * lowmax)) continue;
+      const double full = comb_snr(re, im, 0);
+      bool comb = full <= 0;
+      for (int d = kPeriodicMinDiv; !comb && d <= toph; d++) {
+        if (toph % d) continue;
+        comb = comb_snr(re, im, d) < kPeriodicKeepFrac * full;
+      }
+      keep[jb.cand] = !comb;
+    }
+  }
+  std::vector<CoherentSumHit> out;
+  for (size_t j = 0; j < cands.size(); j++)
+    if (keep[j]) out.push_back(cands[j]);
+  return out;
 }
 
 long CoherentHarmonicSum::blocksize_from_environment()

@@ -19,6 +19,10 @@
 // Trials per chunk when device memory allows.  The environment variable
 // PEASOUP_COHSUM_BLOCKSIZE overrides it, for tests and benchmarks; results do not depend on it.
 #define COHSUM_DEFAULT_BLOCKSIZE 262144L
+// Most detections kept from one spectrum (about 48 MiB of host memory).  A clean spectrum
+// at the default threshold gives a few thousand; more than this means RFI or a threshold far
+// below the noise, and only the strongest are kept.
+#define COHSUM_DEFAULT_MAX_RAW_HITS (1L << 20)
 
 // Settings of one coherent harmonic sum.  The searched band is [min_freq, max_freq]; the
 // highest trial fundamental is derived, so the deepest-decimated rung ends at max_freq.
@@ -29,10 +33,27 @@ struct CoherentSumConfig {
   double max_freq = 1100.0; // Hz; clipped to the Nyquist frequency
   float min_snr = 8.0f;     // threshold on the coherent statistic
   long blocksize = COHSUM_DEFAULT_BLOCKSIZE;  // trials per chunk, upper limit
+  long max_raw_hits = COHSUM_DEFAULT_MAX_RAW_HITS;  // detections kept per spectrum, at most
   // Test hook: when > 0 the spectrum is multiplied by this instead of the measured
   // median-based scale.  Used for spectra that are already normalised (PRESTO .fft dumps).
   double fixed_scale = 0.0;
   bool keep_stats = false;  // keep every trial's statistic on the device (diagnostics)
+};
+
+// What the normalisation and the search found out about the last spectrum.
+struct CoherentSumSpectrumStatus {
+  bool searched = false;        // false: the spectrum could not be normalised and was skipped
+  std::string skip_reason;      // why, when it was skipped
+  double mean_power = 0;        // the estimate the spectrum was normalised by
+  int nsamples = 0;             // bins in the normalisation sample
+  int nempty = 0;               // of which empty (power far below the noise level): the excess
+                                // over what noise puts below the cut, when there is one
+  bool empty_excess = false;    // more low bins than noise produces: the estimate excludes them
+  double tail_ratio = 0;        // the upper tail of the sample against what noise of the measured
+                                // mean puts there (about 1 for a clean spectrum)
+  bool not_noise_like = false;  // tail_ratio too large: the normalisation is not trustworthy
+  bool truncated = false;       // more than max_raw_hits detections: only the strongest kept
+  float truncation_snr = 0;     // weakest statistic kept when truncated
 };
 
 #define COHSUM_MAX_HARMS 64
@@ -72,6 +93,10 @@ struct CoherentSumRunInfo {
   int64_t trials_per_spectrum = 0;
   size_t workspace_bytes = 0;
   std::vector<double> mean_powers;                   // one per searched spectrum
+  long spectra_skipped = 0;          // could not be normalised (mostly empty, or not finite)
+  long spectra_with_empty_bins = 0;  // normalised without their empty bins
+  long spectra_truncated = 0;        // detections limited to the strongest max_raw_hits
+  long spectra_not_noise_like = 0;   // searched, but the power distribution did not fit noise
 };
 
 class CoherentHarmonicSum;
@@ -100,16 +125,27 @@ public:
   CoherentHarmonicSum& operator=(const CoherentHarmonicSum&) = delete;
 
   // Search one spectrum (device pointer to N/2+1 complex bins, as cuFFT R2C writes it).
-  // Every trial/rung above the threshold is appended to raw, sorted by (t, k).
+  // Every trial/rung above the threshold is appended to raw, sorted by (t, k); if there are
+  // more than max_raw_hits, only the strongest are.  A spectrum that cannot be normalised is
+  // not searched.  last_status() says which of these happened.
   void search_raw(const cufftComplex* d_spectrum, std::vector<CoherentSumHit>& raw,
                   CoherentSumObserver* obs = nullptr);
   // Collapse runs of adjacent hits, then harmonically related hits (remove_duplicates with a
   // 1-bin tolerance and remove_harmonics with numharm 16 and a 0.25-bin tolerance, as in
   // CoherentSearch.jl).  The result is sorted by frequency.
   std::vector<CoherentSumHit> sift(const std::vector<CoherentSumHit>& raw) const;
+  // remove_periodic of CoherentSearch.jl: drop detections whose refolded profile is a comb of
+  // identical peaks.  Reads, from the spectrum last searched, the 64 bins around each
+  // harmonic of the detections it has to inspect.  Keeps the input order.
+  std::vector<CoherentSumHit> remove_periodic(const cufftComplex* d_spectrum,
+                                              const std::vector<CoherentSumHit>& cands);
 
   // Median-based normalisation of a spectrum: returns the mean power implied by the median
-  // power of a fixed stride sample of bins above 1 Hz (median / ln 2).
+  // power of a fixed stride sample of bins above 1 Hz (median / ln 2).  Empty bins (zapped or
+  // zero-filled, power below a tenth of the noise level), when there are more of them than
+  // noise produces, are left out and the mean taken from the bins above the cut.  Returns 0
+  // when the sample is not finite or too few of its bins carry power; the status says why,
+  // and also flags a sample whose upper tail does not fit noise of the returned mean.
   double measure_mean_power(const cufftComplex* d_spectrum);
   // Write the normalised spectrum as a PRESTO .fft/.inf pair (stem.fft, stem.inf).
   void dump_presto(const cufftComplex* d_spectrum, double scale, const std::string& stem,
@@ -130,6 +166,7 @@ public:
   size_t workspace_bytes() const { return ws_bytes_; }
   double last_mean_power() const { return last_mean_power_; }
   float last_scale() const { return last_scale_; }
+  const CoherentSumSpectrumStatus& last_status() const { return status_; }
   const CoherentSumConfig& config() const { return cfg_; }
   // Whether harmonic h has its whole interpolation window inside the spectrum at trial t.
   bool harmonic_fits(int h, int64_t t) const;
@@ -154,6 +191,19 @@ public:
   // var(S_w) of a boxcar sum over a band-limited profile; filled[j-1] says whether profile
   // harmonic j (1..H) carries unit-power noise.  Mirrors _boxcar_shape!.
   static double boxcar_variance(int nbins, int w, const std::vector<bool>& filled);
+  // remove_harmonics of CoherentSearch.jl on hits already sorted by frequency: in decreasing
+  // statistic, keep a hit unless it is harmonically related to one kept before it.  The kept
+  // hits are indexed by frequency so that the cost grows as n log n rather than n^2.
+  static std::vector<CoherentSumHit> remove_harmonics(const std::vector<CoherentSumHit>& sorted,
+                                                      int numharm = 16, double tol = 0.25);
+  // The same rule by direct comparison with every kept hit, for the tests.
+  static std::vector<CoherentSumHit> remove_harmonics_direct(const std::vector<CoherentSumHit>& sorted,
+                                                             int numharm = 16, double tol = 0.25);
+  // Ports of candidate.jl: the 64-bin interpolated amplitude at Fourier frequency r from the
+  // window of bins starting at floor(r + 1e-15) - 31, and comb_snr (best boxcar statistic of
+  // the 2H-bin fold of amps with every multiple of d left out; d = 0 leaves none out).
+  static void periodic_interp(double r, const float2* window, double* re, double* im);
+  static double comb_snr(const std::vector<double>& re, const std::vector<double>& im, int d);
 
 private:
   CoherentSumConfig cfg_;
@@ -194,8 +244,15 @@ private:
   float* d_samp_sorted_;
   void* d_sort_tmp_;
   size_t sort_tmp_bytes_;
+  std::vector<float> h_samp_;
   double last_mean_power_;
   float last_scale_;
+  CoherentSumSpectrumStatus status_;
+  // periodic-comb filter: spectrum windows gathered for the detections it inspects
+  int* d_win_start_;
+  float2* d_win_;
+  std::vector<int> h_win_start_;
+  std::vector<float2> h_win_;
   // cache of each rung's normaliser, keyed on the available-harmonic mask
   std::vector<uint64_t> norm_key_;
   std::vector<std::vector<float>> norm_val_;
@@ -204,6 +261,6 @@ private:
   void setup_tables();
   size_t allocate(long nprof, bool dry_run, size_t* fft_work_bytes);
   void release();
-  void search_chunk(const cufftComplex* d_spectrum, float scale, int64_t t0, int n,
+  void search_chunk(const cufftComplex* d_spectrum, float scale, int64_t t0, int n, float thresh,
                     std::vector<CoherentSumHit>& raw, CoherentSumObserver* obs);
 };

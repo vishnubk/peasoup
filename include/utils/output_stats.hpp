@@ -252,6 +252,10 @@ public:
     std::vector<double> mp = info.mean_powers;
     std::sort(mp.begin(), mp.end());
     cs.append(XML::Element("nspectra", (long long) mp.size()));
+    cs.append(XML::Element("spectra_skipped", (long long) info.spectra_skipped));
+    cs.append(XML::Element("spectra_with_empty_bins", (long long) info.spectra_with_empty_bins));
+    cs.append(XML::Element("spectra_truncated", (long long) info.spectra_truncated));
+    cs.append(XML::Element("spectra_not_noise_like", (long long) info.spectra_not_noise_like));
     if (!mp.empty()) {
       cs.append(XML::Element("mean_power_min", mp.front()));
       cs.append(XML::Element("mean_power_median", mp[mp.size() / 2]));

@@ -97,6 +97,8 @@ private:
   std::unique_ptr<CoherentHarmonicSum> cohsum;
   std::vector<CoherentSumHit> cohsum_raw;
   int spectrum_in_dm;
+  int cohsum_warned_dm[4];   // DM index last warned about: skipped, empty bins, truncated,
+                             // not noise-like
 
   void preprocess_time_series(DedispersedTimeSeries<DedispOutputType>& tim,
     ReusableDeviceTimeSeries<float, DedispOutputType>& d_tim) {
@@ -215,11 +217,54 @@ void run_coherent_harmonic_sum(DeviceFourierSeries<cufftComplex>& d_fseries,
     if (args.verbose) std::cout << "Coherent harmonic sum\n";
     cohsum_raw.clear();
     cohsum->search_raw(d_fseries.get_data(), cohsum_raw);
-    const std::vector<CoherentSumHit> kept = cohsum->sift(cohsum_raw);
+    const CoherentSumSpectrumStatus& st = cohsum->last_status();
+    // One warning of each kind per DM trial; the totals go to overview.xml.
+    auto warn = [&](int kind, const std::string& what) {
+        if (cohsum_warned_dm[kind] == trial_cands.dm_idx) return;
+        cohsum_warned_dm[kind] = trial_cands.dm_idx;
+        std::ostringstream s;
+        s << std::setprecision(9) << "Warning: coherent harmonic sum, DM " << trial_cands.dm
+          << " acc " << trial_cands.acc;
+        if (keplerian_tb)
+            s << " n " << trial_cands.n << " a1 " << trial_cands.a1 << " phi " << trial_cands.phi;
+        s << ": " << what << " (further warnings of this kind for this DM are not printed)\n";
+        std::cerr << s.str() << std::flush;
+    };
+    if (!st.searched) {
+        cohsum_info.spectra_skipped++;
+        warn(0, "spectrum not searched: " + st.skip_reason);
+        spectrum_in_dm++;
+        return;
+    }
+    if (st.empty_excess) {
+        cohsum_info.spectra_with_empty_bins++;
+        std::ostringstream s;
+        s << st.nempty << " of " << st.nsamples << " sampled bins are empty (zapped or zero-filled);"
+          << " normalised by the others";
+        warn(1, s.str());
+    }
+    if (st.not_noise_like) {
+        cohsum_info.spectra_not_noise_like++;
+        std::ostringstream s;
+        s << "the upper tail of the sampled powers is " << st.tail_ratio << " times what noise of the"
+          << " measured mean gives (strong RFI, or many bins well below the noise level); its"
+          << " statistics may be inflated";
+        warn(3, s.str());
+    }
+    if (st.truncated) {
+        cohsum_info.spectra_truncated++;
+        std::ostringstream s;
+        s << "more than " << cohsum->config().max_raw_hits << " detections; kept the strongest, down to "
+          << st.truncation_snr;
+        warn(2, s.str());
+    }
+    const std::vector<CoherentSumHit> sifted = cohsum->sift(cohsum_raw);
+    const std::vector<CoherentSumHit> kept = cohsum->remove_periodic(d_fseries.get_data(), sifted);
     cohsum_info.mean_powers.push_back(cohsum->last_mean_power());
     if (args.verbose)
         std::cout << "Coherent harmonic sum: mean power " << cohsum->last_mean_power() << ", "
-                  << cohsum_raw.size() << " raw and " << kept.size() << " sifted detections\n";
+                  << cohsum_raw.size() << " raw, " << sifted.size() << " sifted and " << kept.size()
+                  << " after the periodic-comb filter\n";
     if (!args.coherent_sum_dump_fft.empty()) {
         char stem[64];
         snprintf(stem, sizeof(stem), "cohsum_dm%04d_s%04d", trial_cands.dm_idx, spectrum_in_dm);
@@ -231,6 +276,7 @@ void run_coherent_harmonic_sum(DeviceFourierSeries<cufftComplex>& d_fseries,
              << cohsum->last_mean_power();
         cohsum->dump_presto(d_fseries.get_data(), cohsum->last_scale(), path, trial_cands.dm, note.str());
         CoherentHarmonicSum::write_hits(path + ".raw.txt", cohsum_raw);
+        CoherentHarmonicSum::write_hits(path + ".sift_noperiodic.txt", sifted);
         CoherentHarmonicSum::write_hits(path + ".sift.txt", kept);
     }
     spectrum_in_dm++;
@@ -533,7 +579,9 @@ public:
     ,elliptical_orbit_search(elliptical_orbit_search)
     ,header_tsamp(header_tsamp)
     ,spectrum_in_dm(0)
-  {}
+  {
+    for (int& w : cohsum_warned_dm) w = -1;
+  }
 
   // Allocate the coherent harmonic sum's workspace from what is left on the device once
   // everything else is allocated.
@@ -733,8 +781,9 @@ int main(int argc, char **argv)
 
   CmdLineOptions args;
   ProgressMonitor* progPtr = nullptr;
+  // read_cmdline_options has already said what is wrong on stderr.
   if (!read_cmdline_options(args,argc,argv))
-    ErrorChecker::throw_error("Failed to parse command line arguments.");
+    return EXIT_FAILURE;
 
   int nthreads = std::min(Utils::gpu_count(),args.max_num_threads);
   nthreads = std::max(1,nthreads);
@@ -950,10 +999,18 @@ int main(int argc, char **argv)
       dm_cands.append(workers[ii]->dm_trial_cands.cands);
       if (args.coherent_harmonic_sum) {
         const CoherentSumRunInfo& wi = workers[ii]->cohsum_info;
-        std::vector<double> mp = cohsum_info.mean_powers;
-        mp.insert(mp.end(), wi.mean_powers.begin(), wi.mean_powers.end());
+        CoherentSumRunInfo sum = cohsum_info;
+        sum.mean_powers.insert(sum.mean_powers.end(), wi.mean_powers.begin(), wi.mean_powers.end());
+        sum.spectra_skipped += wi.spectra_skipped;
+        sum.spectra_with_empty_bins += wi.spectra_with_empty_bins;
+        sum.spectra_truncated += wi.spectra_truncated;
+        sum.spectra_not_noise_like += wi.spectra_not_noise_like;
         cohsum_info = wi;
-        cohsum_info.mean_powers.swap(mp);
+        cohsum_info.mean_powers.swap(sum.mean_powers);
+        cohsum_info.spectra_skipped = sum.spectra_skipped;
+        cohsum_info.spectra_with_empty_bins = sum.spectra_with_empty_bins;
+        cohsum_info.spectra_truncated = sum.spectra_truncated;
+        cohsum_info.spectra_not_noise_like = sum.spectra_not_noise_like;
       }
       delete workers[ii];
     }
