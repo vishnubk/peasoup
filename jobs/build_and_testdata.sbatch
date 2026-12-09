@@ -4,7 +4,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=16G
 #SBATCH --tmp=10G
-#SBATCH --time=01:00:00
+#SBATCH --time=00:30:00
 #SBATCH --output=/fred/oz500/users/vishnu/dev/logs/build_and_testdata_%j.log
 # CPU job: (1) build peasoup from a clean clone of COMMIT (default: feat/psrfits-input HEAD) inside the dev image,
 # into /fred/oz500/users/vishnu/dev/builds/<commit>/bin/peasoup, and check the new options; (2) once, make 8-bit and
@@ -31,7 +31,7 @@ echo "== binary: $B/bin/peasoup  md5 $(md5sum < $B/bin/peasoup | cut -c1-32)"
 echo "== new options in --help:"
 $APPT exec -B /fred $IMG $B/bin/peasoup -h 2>&1 | grep -oE -- '--(downsamp|cont|noscales|nooffsets|noweights|rescale_interval|requantise)\b' | sort -u | tr '\n' ' '; echo
 echo "== -scloffs must be rejected:"
-set +e
+set +e; ulimit -c 0   # the rejection currently aborts (core dump) until option errors exit cleanly
 $APPT exec -B /fred $IMG $B/bin/peasoup -i $REPO/tests/fixtures/out/sig_8bit.fil -scloffs 2>&1 | grep -v gocryptfs | head -3
 echo "exit status ${PIPESTATUS[0]}"
 set -e

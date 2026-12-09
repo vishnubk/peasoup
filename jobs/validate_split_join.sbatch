@@ -5,7 +5,7 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=80G
 #SBATCH --tmp=50G
-#SBATCH --time=02:00:00
+#SBATCH --time=01:30:00
 #SBATCH --output=/fred/oz500/users/vishnu/dev/logs/validate_split_join_%j.log
 # feat/psrfits-input Task 7, step 1 and the SIGPROC half of spec test 6 (killfile). Real SIGPROC beams cut into 3
 # time-contiguous files with tests/split_sigproc.py; every comparison uses the same --nsamples on both sides, because the
@@ -19,6 +19,7 @@
 #     (ds2.fil = split_sigproc.py downsample --factor 2, read by the stock reader, so the killfile is applied to the
 #      same channels of an independently downsampled copy)
 set -u
+ulimit -c 0   # no core files in the submission directory
 DEV=/fred/oz500/users/vishnu/dev
 REPO=$DEV/peasoup
 APPT=/apps/system/software/apptainer/latest/bin/apptainer

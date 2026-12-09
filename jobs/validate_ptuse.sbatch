@@ -16,6 +16,7 @@
 #    and to the digifil file -> the A S/N with each mask matches between the two (within 10%), and differs between masks;
 #    a channel-order mistake would show as psrfits-top matching digifil-bottom instead.
 set -u
+ulimit -c 0   # no core files in the submission directory
 DEV=/fred/oz500/users/vishnu/dev
 REPO=$DEV/peasoup
 APPT=/apps/system/software/apptainer/latest/bin/apptainer

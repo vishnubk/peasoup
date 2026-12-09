@@ -14,6 +14,7 @@
 # digifil is the milan build (dspsr/00e17bc4), hence a CPU job on milan ahead of the GPU job.
 # Reads /fred/oz005 only; writes only under /fred/oz500/users/vishnu/dev/testdata/ptuse_eras.
 set -u
+ulimit -c 0   # no core files in the submission directory
 T=/fred/oz500/users/vishnu/dev/testdata/ptuse_eras
 mkdir -p $T
 declare -A DIR=(
