@@ -28,7 +28,8 @@ OUT=$DEV/validation/ptuse_$TAG
 T=$DEV/testdata/ptuse_eras
 mkdir -p $OUT
 INFO=$OUT/info.txt
-A_P0=0.004990575   # NGC 1851A (J0514-4002A), DM 52.14; binary, so match within 0.2% and at 1x, 2x or 0.5x
+A_P0=0.004990575   # NGC 1851A (J0514-4002A), DM 52.14; seen at 4.98993-4.98999 ms in 2021-2026: fundamental within 0.1%
+# (a looser window catches the strong RFI lines at 2.5, 4.6154 and 20 ms)
 echo "dev build $DEVBIN ($COMMIT), node $(hostname), $(date)" | tee $INFO
 
 run() {  # run NAME args...
@@ -39,7 +40,7 @@ run() {  # run NAME args...
   echo "$name: exit $? in $(( $(date +%s) - t0 )) s" | tee -a $INFO
 }
 snrA() {  # snrA NAME -> prints the A match line
-  python3 -I $REPO/tests/find_candidate.py $OUT/$1/overview.xml --period $A_P0 --dm 52.14 --dm_tol 1.5 --harmonics 1,2,0.5
+  python3 -I $REPO/tests/find_candidate.py $OUT/$1/overview.xml --period $A_P0 --tol 1e-3 --dm 52.14 --dm_tol 0.6 --harmonics 1
 }
 ratio() {  # ratio NAME_A NAME_B -> S/N ratio and verdict (within 10%)
   python3 -I - "$(snrA $1)" "$(snrA $2)" <<'EOF'
