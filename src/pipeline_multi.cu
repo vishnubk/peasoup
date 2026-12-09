@@ -666,21 +666,26 @@ int main(int argc, char **argv)
     }
     const bool stock_reader = use_stock_reader(args.infilenames.size(), args.downsamp, args.requantise, format,
                                                peek.nbits, peek.foff);
+    MultiFileOptions mopts;
+    mopts.cont = args.cont;
+    mopts.downsamp = args.downsamp;
+    mopts.psrfits.scales = !args.noscales;
+    mopts.psrfits.offsets = !args.nooffsets;
+    mopts.psrfits.weights = !args.noweights;
+    mopts.rescale_interval_s = args.rescale_interval;
+    mopts.requantise = args.requantise;
     if (stock_reader) {
+      const std::string bad = inapplicable_input_option(mopts, args.infilenames.size(), format, false);
+      if (!bad.empty()) throw std::runtime_error(bad);
       SigprocFilterbank* sp = new SigprocFilterbank(filename, args.start_sample, args.nsamples);
       filobj_ptr.reset(sp);
       header = sp->get_header();
     } else {
-      MultiFileOptions mopts;
-      mopts.cont = args.cont;
-      mopts.downsamp = args.downsamp;
-      mopts.psrfits.scales = !args.noscales;
-      mopts.psrfits.offsets = !args.nooffsets;
-      mopts.psrfits.weights = !args.noweights;
-      mopts.rescale_interval_s = args.rescale_interval;
-      mopts.requantise = args.requantise;
       multi = new MultiFileFilterbank(args.infilenames, mopts, args.start_sample, args.nsamples);
       filobj_ptr.reset(multi);
+      const std::string bad = inapplicable_input_option(mopts, args.infilenames.size(), multi->input_format(),
+                                                        multi->float_path());
+      if (!bad.empty()) throw std::runtime_error(bad);
       header = multi->get_header();
       std::cout << "Input: " << multi->ordered_paths().size() << " " << input_format_name(multi->input_format())
                 << " file(s), joined in this order:" << std::endl;

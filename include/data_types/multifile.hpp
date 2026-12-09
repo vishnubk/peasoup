@@ -52,6 +52,23 @@ inline bool use_stock_reader(size_t nfiles, unsigned downsamp, bool requantise, 
   return nfiles == 1 && downsamp == 1 && !requantise && format == InputFormat::Sigproc && nbits != 32 && foff < 0;
 }
 
+// An option that would do nothing for this input is an error naming the flag, rather than silently ignored.
+// Returns "" when every given option applies. float_path: the data are rescaled to 8 bits (PSRFITS, 32-bit SIGPROC,
+// SIGPROC stored low to high, or --requantise).
+inline std::string inapplicable_input_option(const MultiFileOptions& o, size_t nfiles, InputFormat format,
+                                             bool float_path) {
+  if (format != InputFormat::Psrfits) {
+    if (!o.psrfits.scales) return "-noscales only applies to PSRFITS input (DAT_SCL); remove it";
+    if (!o.psrfits.offsets) return "-nooffsets only applies to PSRFITS input (DAT_OFFS); remove it";
+    if (!o.psrfits.weights) return "-noweights only applies to PSRFITS input (DAT_WTS); remove it";
+  }
+  if (o.rescale_interval_s > 0 && !float_path)
+    return "--rescale_interval only applies when the data are rescaled to 8 bits (PSRFITS or 32-bit input); "
+           "remove it, or add --requantise to rescale this input too";
+  if (o.cont && nfiles < 2) return "--cont only applies when joining several input files; remove it";
+  return "";
+}
+
 // What peasoup prints when -k is given: which killfile line is which frequency, and, if any input stored its channels
 // low to high (MeerKAT PSRFITS, SIGPROC with foff > 0), that a killfile in that file's own channel numbers must be
 // reversed first.

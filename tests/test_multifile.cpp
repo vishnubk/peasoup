@@ -227,6 +227,34 @@ int main() {
     CHECK(has(rev, "/a/x.sf"));
     CHECK(has(rev, "tac"));
   }
+  {  // an option that does nothing for this input is an error that names the flag
+    auto has = [](const std::string& s, const char* t) { return s.find(t) != std::string::npos; };
+    auto opts = [](bool noscales, bool nooffsets, bool noweights, double rescale, bool cont) {
+      MultiFileOptions o;
+      o.psrfits.scales = !noscales;
+      o.psrfits.offsets = !nooffsets;
+      o.psrfits.weights = !noweights;
+      o.rescale_interval_s = rescale;
+      o.cont = cont;
+      return o;
+    };
+    CHECK(inapplicable_input_option(opts(false, false, false, 0, false), 1, InputFormat::Sigproc, false).empty());
+    CHECK(has(inapplicable_input_option(opts(true, false, false, 0, false), 1, InputFormat::Sigproc, false),
+              "-noscales only applies to PSRFITS input"));
+    CHECK(has(inapplicable_input_option(opts(false, true, false, 0, false), 1, InputFormat::Sigproc, false),
+              "-nooffsets only applies to PSRFITS input"));
+    CHECK(has(inapplicable_input_option(opts(false, false, true, 0, false), 1, InputFormat::Sigproc, false),
+              "-noweights only applies to PSRFITS input"));
+    CHECK(inapplicable_input_option(opts(true, true, true, 0, false), 1, InputFormat::Psrfits, true).empty());
+    CHECK(has(inapplicable_input_option(opts(false, false, false, 10, false), 1, InputFormat::Sigproc, false),
+              "--rescale_interval only applies"));
+    CHECK(has(inapplicable_input_option(opts(false, false, false, 10, false), 1, InputFormat::Sigproc, false),
+              "--requantise"));
+    CHECK(inapplicable_input_option(opts(false, false, false, 10, false), 1, InputFormat::Psrfits, true).empty());
+    CHECK(has(inapplicable_input_option(opts(false, false, false, 0, true), 1, InputFormat::Sigproc, false),
+              "--cont only applies when joining several input files"));
+    CHECK(inapplicable_input_option(opts(false, false, false, 0, true), 2, InputFormat::Sigproc, false).empty());
+  }
   {  // the stock reader only for one descending 1-16-bit SIGPROC file with no reader options
     CHECK(use_stock_reader(1, 1, false, InputFormat::Sigproc, 8, -1.0));
     CHECK(use_stock_reader(1, 1, false, InputFormat::Sigproc, 2, -1.0));
