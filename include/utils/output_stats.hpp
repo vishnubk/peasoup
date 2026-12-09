@@ -12,6 +12,9 @@
 #include <utils/cmdline.hpp>
 #include <utils/stopwatch.hpp>
 #include <data_types/header.hpp>
+#include <transforms/coherent_harmonic_sum.hpp>
+#include <algorithm>
+#include <vector>
 #include "cuda.h"
 #include <iomanip> // for std::setprecision
 #include <sstream> // for std::stringstream
@@ -118,10 +121,17 @@ public:
     search_options.append(XML::Element("min_sigma",args.min_sigma));
     search_options.append(XML::Element("rank_by_sigma",args.rank_by_sigma));
     search_options.append(XML::Element("sigma_trials",args.sigma_trials));
-    search_options.append(XML::Element("coherent",args.coherent));
-    search_options.append(XML::Element("coh_nharms",args.coh_nharms));
-    search_options.append(XML::Element("rank_by_coherent",args.rank_by_coherent));
-    search_options.append(XML::Element("min_coh_snr",args.min_coh_snr));
+    search_options.append(XML::Element("rescore_coherent",args.rescore_coherent));
+    search_options.append(XML::Element("rescore_nharms",args.rescore_nharms));
+    search_options.append(XML::Element("rank_by_rescore",args.rank_by_rescore));
+    search_options.append(XML::Element("rescore_min_snr",args.rescore_min_snr));
+    search_options.append(XML::Element("harmonic_sum",args.harmonic_sum));
+    if (args.coherent_harmonic_sum) {
+      search_options.append(XML::Element("coherent_sum_nharms",args.coherent_sum_nharms));
+      search_options.append(XML::Element("coherent_sum_min_snr",args.coherent_sum_min_snr));
+      search_options.append(XML::Element("coherent_sum_maxdecim",args.coherent_sum_maxdecim));
+      search_options.append(XML::Element("coherent_sum_dump_fft",args.coherent_sum_dump_fft));
+    }
     search_options.append(XML::Element("min_freq",args.min_freq));
     search_options.append(XML::Element("max_freq",args.max_freq));
     search_options.append(XML::Element("max_harm",args.max_harm));
@@ -226,9 +236,35 @@ public:
     root.append(acc_trials);
   }
 
-  void add_candidates(std::vector<Candidate>& candidates, 
-                    const std::map<unsigned, long int>& byte_map, 
-                    SigprocFilterbank& f)
+  // Derived settings of the coherent harmonic sum, and the spread of the spectrum scale it
+  // measured over all searched spectra (powers are in peasoup's unnormalised FFT units).
+  void add_coherent_sum_info(const CoherentSumRunInfo& info){
+    XML::Element cs("coherent_harmonic_sum");
+    cs.append(XML::Element("min_freq", info.min_freq));
+    cs.append(XML::Element("max_freq", info.band_max));
+    cs.append(XML::Element("max_fundamental", info.fund_max));
+    std::stringstream ks;
+    for (size_t i = 0; i < info.decimations.size(); i++) ks << (i ? "," : "") << info.decimations[i];
+    cs.append(XML::Element("decimations", ks.str()));
+    cs.append(XML::Element("trials_per_spectrum", (long long) info.trials_per_spectrum));
+    cs.append(XML::Element("blocksize", info.blocksize));
+    cs.append(XML::Element("workspace_mib", (double) info.workspace_bytes / 1048576.0));
+    std::vector<double> mp = info.mean_powers;
+    std::sort(mp.begin(), mp.end());
+    cs.append(XML::Element("nspectra", (long long) mp.size()));
+    if (!mp.empty()) {
+      cs.append(XML::Element("mean_power_min", mp.front()));
+      cs.append(XML::Element("mean_power_median", mp[mp.size() / 2]));
+      cs.append(XML::Element("mean_power_max", mp.back()));
+    }
+    root.append(cs);
+  }
+
+  // coherent_sum: the candidates come from the coherent harmonic sum, which appends two
+  // elements and gives the period from the double-precision frequency.
+  void add_candidates(std::vector<Candidate>& candidates,
+                    const std::map<unsigned, long int>& byte_map,
+                    SigprocFilterbank& f, bool coherent_sum = false)
 {
     XML::Element cands("candidates");
     constexpr double RAD2DEG = 180.0 / M_PI;
@@ -246,7 +282,7 @@ public:
         double omega_deg = (cand_ref.omega > 0.0) ? (cand_ref.omega * RAD2DEG) : 0.0;
 
         cand.add_attribute("id", static_cast<int>(ii));
-        cand.append(XML::Element("period", 1.0 / cand_ref.freq));
+        cand.append(XML::Element("period", cand_ref.freq_exact > 0 ? 1.0 / cand_ref.freq_exact : 1.0 / cand_ref.freq));
         cand.append(XML::Element("opt_period", cand_ref.opt_period));
         cand.append(XML::Element("dm", cand_ref.dm));
         cand.append(XML::Element("acc", cand_ref.acc));
@@ -282,6 +318,10 @@ public:
         cand.append(XML::Element("ddm_count_ratio", cand_ref.ddm_count_ratio));
         cand.append(XML::Element("ddm_snr_ratio", cand_ref.ddm_snr_ratio));
         cand.append(XML::Element("nassoc", candidates[ii].count_assoc()));
+        if (coherent_sum) {
+            cand.append(XML::Element("coherent_sum_nharm", cand_ref.coherent_sum_nharm));
+            cand.append(XML::Element("coherent_sum_duty", cand_ref.coherent_sum_duty));
+        }
         cands.append(cand);
     }
 

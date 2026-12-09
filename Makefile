@@ -26,6 +26,7 @@ NVCCFLAGS_FFA  = ${UCFLAGS} ${OPTIMISE} -lineinfo --machine 64 -Xcompiler ${DEBU
 CFLAGS    = ${UCFLAGS} -fPIC ${OPTIMISE} ${DEBUG}
 
 OBJECTS   = ${OBJ_DIR}/kernels.o
+COHSUM_OBJ = ${OBJ_DIR}/coherent_harmonic_sum.o
 EXE_FILES = ${BIN_DIR}/peasoup
 
 all: directories ${OBJECTS} ${EXE_FILES} 
@@ -33,7 +34,16 @@ all: directories ${OBJECTS} ${EXE_FILES}
 ${OBJ_DIR}/kernels.o: ${SRC_DIR}/kernels.cu
 	${NVCC} -c ${NVCCFLAGS} ${INCLUDE} $<  -o $@
 
-${BIN_DIR}/peasoup: ${SRC_DIR}/pipeline_multi.cu  ${SRC_DIR}/utils.cpp ${OBJECTS}
+${COHSUM_OBJ}: ${SRC_DIR}/coherent_harmonic_sum.cu ${INCLUDE_DIR}/transforms/coherent_harmonic_sum.hpp
+	${NVCC} -c ${NVCCFLAGS} ${INCLUDE} $<  -o $@
+
+${BIN_DIR}/peasoup: ${SRC_DIR}/pipeline_multi.cu  ${SRC_DIR}/utils.cpp ${OBJECTS} ${COHSUM_OBJ}
+	${NVCC} ${NVCCFLAGS} ${INCLUDE} ${LIBS} $^ -o $@
+
+# Validation program for the coherent harmonic sum; not part of 'all'.
+coherent_harmonic_sum_test: directories ${BIN_DIR}/coherent_harmonic_sum_test
+
+${BIN_DIR}/coherent_harmonic_sum_test: ${SRC_DIR}/coherent_harmonic_sum_test.cu ${COHSUM_OBJ} ${OBJECTS}
 	${NVCC} ${NVCCFLAGS} ${INCLUDE} ${LIBS} $^ -o $@
 
 ${BIN_DIR}/ffaster: ${SRC_DIR}/ffa_pipeline.cu ${OBJECTS}

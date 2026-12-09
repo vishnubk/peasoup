@@ -15,6 +15,7 @@
 #include <transforms/harmonicfolder.hpp>
 #include <transforms/scorer.hpp>
 #include <transforms/coherent_rescorer.hpp>
+#include <transforms/coherent_harmonic_sum.hpp>
 #include <transforms/template_bank_reader.hpp>
 #include <utils/exceptions.hpp>
 #include <utils/utils.hpp>
@@ -34,6 +35,7 @@
 #include <cmath>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <thrust/host_vector.h>
 #include <thrust/sequence.h>
@@ -88,6 +90,13 @@ private:
   std::map<std::string,Stopwatch> timers;
   std::optional<Keplerian_TemplateBank_Reader>& keplerian_tb;
   bool elliptical_orbit_search;
+  // The coherent harmonic sum (--harmonic_sum coherent).  Its frequencies use the header's
+  // double-precision sampling time rather than the single-precision copy the rest of the
+  // pipeline carries.
+  double header_tsamp;
+  std::unique_ptr<CoherentHarmonicSum> cohsum;
+  std::vector<CoherentSumHit> cohsum_raw;
+  int spectrum_in_dm;
 
   void preprocess_time_series(DedispersedTimeSeries<DedispOutputType>& tim,
     ReusableDeviceTimeSeries<float, DedispOutputType>& d_tim) {
@@ -163,6 +172,10 @@ void run_search_and_find_candidates(DeviceTimeSeries<float>& d_tim_resampled,
 
     if (args.verbose) std::cout << "Executing forward FFT\n";
     r2cfft.execute(d_tim_resampled.get_data(), d_fseries.get_data());
+    if (cohsum) {
+        run_coherent_harmonic_sum(d_fseries, harm_finder, trial_cands, output_cands);
+        return;
+    }
     if (args.verbose) std::cout << "Forming interpolated power spectrum\n";
     former.form_interpolated(d_fseries, d_pspec);
     if (args.verbose) std::cout << "Normalising power spectrum\n";
@@ -172,19 +185,66 @@ void run_search_and_find_candidates(DeviceTimeSeries<float>& d_tim_resampled,
     if (args.verbose) std::cout << "Finding peaks\n";
     cand_finder.find_candidates(d_pspec, trial_cands);
     cand_finder.find_candidates(sums, trial_cands);
-    if (args.coherent) {
+    if (args.rescore_coherent) {
         // coherent re-scoring of every peak while this DM / acc / orbital-template spectrum is on the GPU
-        static thread_local CoherentRescorer coh_rescorer(args.coh_nharms, 1.0f);
+        static thread_local CoherentRescorer coh_rescorer(args.rescore_nharms, 1.0f);
         coh_rescorer.rescore(d_fseries, trial_cands.cands);
-        if (args.min_coh_snr > 0) {
+        if (args.rescore_min_snr > 0) {
             std::vector<Candidate> kept;
             kept.reserve(trial_cands.cands.size());
             for (size_t q = 0; q < trial_cands.cands.size(); q++)
-                if (trial_cands.cands[q].coh_snr >= args.min_coh_snr) kept.push_back(trial_cands.cands[q]);
+                if (trial_cands.cands[q].coh_snr >= args.rescore_min_snr) kept.push_back(trial_cands.cands[q]);
             trial_cands.cands.swap(kept);
         }
-        if (args.rank_by_coherent)
+        if (args.rank_by_rescore)
             for (size_t q = 0; q < trial_cands.cands.size(); q++) trial_cands.cands[q].sigma = trial_cands.cands[q].coh_snr;
+    }
+    if (args.verbose) std::cout << "Distilling harmonics\n";
+    output_cands.append(harm_finder.distill(trial_cands.cands));
+}
+
+// The coherent harmonic sum replaces the power spectrum, the incoherent harmonic sums and
+// the peak finder for this spectrum.  Its sifted detections enter the same distillation
+// chain as incoherent ones, with snr and sigma set to the coherent statistic and nh to
+// floor(log2) of the harmonics folded on the winning rung, so that the harmonic and
+// acceleration distillers treat them as they would an incoherent sum of that depth.
+void run_coherent_harmonic_sum(DeviceFourierSeries<cufftComplex>& d_fseries,
+    HarmonicDistiller& harm_finder,
+    SpectrumCandidates& trial_cands,
+    CandidateCollection& output_cands) {
+    if (args.verbose) std::cout << "Coherent harmonic sum\n";
+    cohsum_raw.clear();
+    cohsum->search_raw(d_fseries.get_data(), cohsum_raw);
+    const std::vector<CoherentSumHit> kept = cohsum->sift(cohsum_raw);
+    cohsum_info.mean_powers.push_back(cohsum->last_mean_power());
+    if (args.verbose)
+        std::cout << "Coherent harmonic sum: mean power " << cohsum->last_mean_power() << ", "
+                  << cohsum_raw.size() << " raw and " << kept.size() << " sifted detections\n";
+    if (!args.coherent_sum_dump_fft.empty()) {
+        char stem[64];
+        snprintf(stem, sizeof(stem), "cohsum_dm%04d_s%04d", trial_cands.dm_idx, spectrum_in_dm);
+        const std::string path = args.coherent_sum_dump_fft + "/" + stem;
+        std::ostringstream note;
+        note << std::setprecision(9) << "peasoup coherent harmonic sum: dm " << trial_cands.dm
+             << " acc " << trial_cands.acc << " n " << trial_cands.n << " a1 " << trial_cands.a1
+             << " phi " << trial_cands.phi << " mean_power " << std::setprecision(17)
+             << cohsum->last_mean_power();
+        cohsum->dump_presto(d_fseries.get_data(), cohsum->last_scale(), path, trial_cands.dm, note.str());
+        CoherentHarmonicSum::write_hits(path + ".raw.txt", cohsum_raw);
+        CoherentHarmonicSum::write_hits(path + ".sift.txt", kept);
+    }
+    spectrum_in_dm++;
+    trial_cands.cands.reserve(trial_cands.cands.size() + kept.size());
+    for (const CoherentSumHit& h : kept) {
+        int nh = 0;
+        while ((2 << nh) <= h.nharm) nh++;
+        Candidate c(trial_cands.dm, trial_cands.dm_idx, trial_cands.acc, trial_cands.jerk,
+                    trial_cands.n, trial_cands.a1, trial_cands.phi, trial_cands.omega, trial_cands.ecc,
+                    nh, h.snr, (float) h.freq);
+        c.freq_exact = h.freq;
+        c.coherent_sum_nharm = h.nharm;
+        c.coherent_sum_duty = (float) h.width / (float) h.nbins;
+        trial_cands.cands.push_back(c);
     }
     if (args.verbose) std::cout << "Distilling harmonics\n";
     output_cands.append(harm_finder.distill(trial_cands.cands));
@@ -449,6 +509,7 @@ void run_keplerian_search(int idx,
 
 public:
   CandidateCollection dm_trial_cands;
+  CoherentSumRunInfo cohsum_info;
 
   inline void find_min_max(thrust::device_vector<double> &dev_vec, double *min, double *max){
     thrust::pair<thrust::device_vector<double>::iterator,thrust::device_vector<double>::iterator> tuple;
@@ -459,7 +520,8 @@ public:
 
   Worker(DispersionTrials<DedispOutputType>& trials, DMDispenser& manager,
 	 AccelerationPlan& acc_plan, CmdLineOptions& args, unsigned int size, int device, ProgressMonitor* prog,
-         std::optional<Keplerian_TemplateBank_Reader>& keplerian_tb, bool elliptical_orbit_search)
+         std::optional<Keplerian_TemplateBank_Reader>& keplerian_tb, bool elliptical_orbit_search,
+         double header_tsamp)
     :trials(trials)
     ,manager(manager)
     ,acc_plan(acc_plan)
@@ -468,8 +530,49 @@ public:
     ,device(device)
     ,prog(prog)
     ,keplerian_tb(keplerian_tb)
-    ,elliptical_orbit_search(elliptical_orbit_search)  
+    ,elliptical_orbit_search(elliptical_orbit_search)
+    ,header_tsamp(header_tsamp)
+    ,spectrum_in_dm(0)
   {}
+
+  // Allocate the coherent harmonic sum's workspace from what is left on the device once
+  // everything else is allocated.
+  void setup_coherent_harmonic_sum() {
+    CoherentSumConfig cfg;
+    cfg.nharms = args.coherent_sum_nharms;
+    cfg.maxdecim = args.coherent_sum_maxdecim;
+    cfg.min_freq = args.min_freq;
+    cfg.max_freq = args.max_freq;
+    cfg.min_snr = args.coherent_sum_min_snr;
+    try {
+        cfg.blocksize = CoherentHarmonicSum::blocksize_from_environment();
+        size_t free_bytes = 0, total_bytes = 0;
+        cudaMemGetInfo(&free_bytes, &total_bytes);
+        cohsum.reset(new CoherentHarmonicSum(cfg, size, header_tsamp, free_bytes));
+    } catch (const std::exception& e) {
+        std::cerr << "Error: " << e.what() << std::endl;
+        std::exit(EXIT_FAILURE);
+    }
+    cohsum_info.min_freq = cfg.min_freq;
+    cohsum_info.band_max = cohsum->band_max();
+    cohsum_info.fund_max = cohsum->fund_max();
+    cohsum_info.decimations.clear();
+    for (const auto& r : cohsum->rungs()) cohsum_info.decimations.push_back(r.k);
+    cohsum_info.blocksize = cohsum->blocksize();
+    cohsum_info.trials_per_spectrum = cohsum->trials_per_spectrum();
+    cohsum_info.workspace_bytes = cohsum->workspace_bytes();
+    if (args.verbose) {
+        std::ostringstream s;
+        s << std::setprecision(10)
+          << "Coherent harmonic sum: " << cfg.nharms << " harmonics, rungs k = 1.."
+          << cohsum->rungs().back().k << ", band " << cfg.min_freq << " to " << cohsum->band_max()
+          << " Hz, trial fundamentals up to " << cohsum->fund_max() << " Hz, "
+          << cohsum->trials_per_spectrum() << " trials per spectrum, "
+          << cohsum->blocksize() << " trials per chunk, workspace "
+          << cohsum->workspace_bytes() / 1048576 << " MiB\n";
+        std::cout << s.str() << std::flush;
+    }
+  }
 
   void start(void)
   {
@@ -493,7 +596,8 @@ public:
     SpectrumFormer former;
     PeakFinder cand_finder(args.min_snr,args.min_freq,args.max_freq,size);
     cand_finder.set_sigma_options(args.min_sigma, args.rank_by_sigma, args.sigma_trials);
-    HarmonicSums<float> sums(d_pspec,args.nharmonics);
+    // The coherent harmonic sum does not use the incoherent sums; keep one to satisfy the folder.
+    HarmonicSums<float> sums(d_pspec, args.coherent_harmonic_sum ? 1 : args.nharmonics);
     HarmonicFolder harm_folder(sums, args.single_precision_harmonic_sums);
     HarmonicDistiller harm_finder(args.freq_tol,args.max_harm,false);
     float mean,std,rms;
@@ -518,6 +622,7 @@ public:
     std::vector<float> acc_list;
     AccelerationDistiller acc_still(tobs,args.freq_tol,true);
 
+    if (args.coherent_harmonic_sum) setup_coherent_harmonic_sum();
 
 
 	PUSH_NVTX_RANGE("DM-Loop",0)
@@ -525,6 +630,7 @@ public:
         idx = manager.get_dm_trial_idx();
         trials.get_idx(idx, tim, size);
         if (idx == -1) break;
+        spectrum_in_dm = 0;
         //Start processing
         preprocess_time_series(tim, d_tim);
         remove_rednoise_and_zap(d_tim, r2cfft, c2rfft, d_fseries, d_pspec, rednoise, bzap, former, mean, rms, std);
@@ -569,6 +675,8 @@ public:
 
     if (args.zapfilename!="")
       delete bzap;
+    // Free on this thread, whose current device owns the workspace.
+    cohsum.reset();
 
     if (args.verbose)
       std::cout << "DM processing took " << pass_timer.getTime() << " seconds"<< std::endl;
@@ -674,6 +782,14 @@ int main(int argc, char **argv)
   DMDistiller dm_still(args.freq_tol,true);
   HarmonicDistiller harm_still(args.freq_tol,args.max_harm,true,false);
   CandidateCollection dm_cands;
+  CoherentSumRunInfo cohsum_info;
+
+  if (args.coherent_harmonic_sum) {
+    if (args.verbose)
+      std::cout << "Coherent harmonic sum selected: -n/--nharmonics is not used" << std::endl;
+    if (!args.coherent_sum_dump_fft.empty())
+      std::filesystem::create_directories(args.coherent_sum_dump_fft);
+  }
 
 
 
@@ -822,7 +938,7 @@ int main(int argc, char **argv)
     }
     
     for (int ii=0;ii<nthreads;ii++){
-      workers[ii] = (new Worker(trials,dispenser,acc_plan,args,size,ii,progPtr,keplerian_tb,elliptical_orbit_search));
+      workers[ii] = (new Worker(trials,dispenser,acc_plan,args,size,ii,progPtr,keplerian_tb,elliptical_orbit_search,header.tsamp));
       pthread_create(&threads[ii], NULL, launch_worker_thread, (void*) workers[ii]);
     }
 
@@ -832,6 +948,13 @@ int main(int argc, char **argv)
     for (int ii=0; ii<nthreads; ii++){
       pthread_join(threads[ii],NULL);
       dm_cands.append(workers[ii]->dm_trial_cands.cands);
+      if (args.coherent_harmonic_sum) {
+        const CoherentSumRunInfo& wi = workers[ii]->cohsum_info;
+        std::vector<double> mp = cohsum_info.mean_powers;
+        mp.insert(mp.end(), wi.mean_powers.begin(), wi.mean_powers.end());
+        cohsum_info = wi;
+        cohsum_info.mean_powers.swap(mp);
+      }
       delete workers[ii];
     }
     if (progPtr) progPtr->finish(); 
@@ -875,12 +998,14 @@ int main(int argc, char **argv)
   std::vector<float> acc_list;
   acc_plan.generate_accel_list(args.cdm, args.cdm, acc_list);
   stats.add_acc_list(acc_list, args.cdm);
+  if (args.coherent_harmonic_sum)
+    stats.add_coherent_sum_info(cohsum_info);
 
   std::vector<int> device_idxs;
   for (int device_idx=0;device_idx<nthreads;device_idx++)
     device_idxs.push_back(device_idx);
   stats.add_gpu_info(device_idxs);
-  stats.add_candidates(dm_cands.cands,cand_files.byte_mapping,filobj);
+  stats.add_candidates(dm_cands.cands,cand_files.byte_mapping,filobj,args.coherent_harmonic_sum);
   timers["total"].stop();
   stats.add_timing_info(timers);
 

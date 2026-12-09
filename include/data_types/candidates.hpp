@@ -53,11 +53,18 @@ public:
   bool is_physical;
   float ddm_count_ratio;
   float ddm_snr_ratio;
+  // Coherent harmonic sum detections only.  freq_exact is the detection frequency in double
+  // precision (freq above is its float copy, used by the distillers); 0 for every other
+  // candidate.  coherent_sum_nharm is the number of harmonics on the winning decimation rung
+  // and coherent_sum_duty the winning boxcar width as a fraction of the period.
+  double freq_exact = 0.0;
+  int coherent_sum_nharm = 0;
+  float coherent_sum_duty = 0.0f;
   std::vector<Candidate> assoc;
   std::vector<float> fold;
   int nbins;
   int nints;
-  
+
   void append(Candidate& other){
     assoc.push_back(other);
   }

@@ -1,6 +1,7 @@
 #pragma once
 #include <tclap/CmdLine.h>
 #include <string>
+#include <vector>
 #include <iostream>
 
 struct CmdLineOptions {
@@ -47,10 +48,18 @@ struct CmdLineOptions {
   float min_sigma;
   bool rank_by_sigma;
   bool sigma_trials;
-  bool coherent;
-  int coh_nharms;
-  bool rank_by_coherent;
-  float min_coh_snr;
+  // Coherent re-scoring of the incoherent harmonic sum's detections
+  bool rescore_coherent;
+  int rescore_nharms;
+  bool rank_by_rescore;
+  float rescore_min_snr;
+  // How harmonics are combined: "incoherent" (default) or "coherent"
+  std::string harmonic_sum;
+  bool coherent_harmonic_sum;   // harmonic_sum == "coherent"
+  int coherent_sum_nharms;
+  float coherent_sum_min_snr;
+  int coherent_sum_maxdecim;
+  std::string coherent_sum_dump_fft;
 
 };
 
@@ -227,10 +236,47 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
                                            false, 0.0, "float", cmd);
       TCLAP::SwitchArg arg_rank_by_sigma("", "rank_by_sigma", "Rank/distill/limit candidates by calibrated sigma instead of raw snr", cmd);
       TCLAP::SwitchArg arg_sigma_trials("", "sigma_trials", "Include the 2^nh trials factor of each harmonic level in sigma", cmd);
-      TCLAP::SwitchArg arg_coherent("", "coherent", "Coherently re-score every spectrum peak (Fourier-domain fold). Distillation stays stock (by snr), so the snr candidate list is unchanged; writes coh_snr (of the kept candidate) and coh_snr_best + coh_best_period/dm/acc/nh (best coherent S/N among all of its distilled duplicates). Recommended: select on snr as before and additionally fold high coh_snr_best.", cmd);
-      TCLAP::ValueArg<int> arg_coh_nharms("", "coh_nharms", "Harmonics summed coherently (<=64)", false, 60, "int", cmd);
-      TCLAP::SwitchArg arg_rank_by_coherent("", "rank_by_coherent", "Rank/distill/limit candidates by coherent S/N (implies --coherent). NOTE: changes which duplicate is kept, so the snr candidate list differs from stock; prefer --coherent + coh_snr_best for purely additive use", cmd);
-      TCLAP::ValueArg<float> arg_min_coh_snr("", "min_coh_snr", "Drop peaks whose coherent S/N is below this (implies --coherent; 0 = keep all)", false, 0.0, "float", cmd);
+      // Harmonic summing method.  Every option name and help string of the coherent harmonic
+      // sum and of the coherent re-scorer is defined here and nowhere else.
+      std::vector<std::string> harmonic_sum_values;
+      harmonic_sum_values.push_back("incoherent");
+      harmonic_sum_values.push_back("coherent");
+      TCLAP::ValuesConstraint<std::string> harmonic_sum_constraint(harmonic_sum_values);
+      TCLAP::ValueArg<std::string> arg_harmonic_sum("", "harmonic_sum",
+          "How harmonics are combined when searching each spectrum: incoherent (sum of powers, the classic method) "
+          "or coherent (sum of complex amplitudes with their phases, after Ransom 2026). The coherent harmonic sum "
+          "searches --min_freq to --max_freq, ignores -n, and writes its detections to overview.xml with snr and "
+          "sigma set to the coherent statistic. Its detections are sifted for duplicates and harmonics; the "
+          "periodic-comb filter of CoherentSearch.jl is not applied",
+          false, "incoherent", &harmonic_sum_constraint, cmd);
+      TCLAP::ValueArg<int> arg_coherent_sum_nharms("", "coherent_sum_nharms",
+          "Coherent harmonic sum: harmonics summed per trial fundamental (2-64)",
+          false, 60, "int", cmd);
+      TCLAP::ValueArg<float> arg_coherent_sum_min_snr("", "coherent_sum_min_snr",
+          "Coherent harmonic sum: detection threshold on the coherent statistic",
+          false, 8.0, "float", cmd);
+      TCLAP::ValueArg<int> arg_coherent_sum_maxdecim("", "coherent_sum_maxdecim",
+          "[advanced] Coherent harmonic sum: deepest rung of the decimation ladder (rung k sums every k-th "
+          "harmonic). The highest trial fundamental is --max_freq divided by this",
+          false, 6, "int", cmd);
+      TCLAP::ValueArg<std::string> arg_coherent_sum_dump_fft("", "coherent_sum_dump_fft",
+          "[developer] Coherent harmonic sum: write every searched spectrum, normalised, to this directory as a "
+          "PRESTO .fft/.inf pair, with its raw and sifted detections at full precision",
+          false, "", "string", cmd);
+
+      TCLAP::SwitchArg arg_rescore_coherent("", "rescore_coherent",
+          "After an incoherent harmonic-sum search, re-score each detection with a coherent harmonic sum. "
+          "Distillation stays by snr, so the candidate list is unchanged; writes coh_snr for each candidate and "
+          "coh_snr_best with coh_best_period/dm/acc/nh for the best coherent re-score among its distilled duplicates",
+          cmd);
+      TCLAP::ValueArg<int> arg_rescore_nharms("", "rescore_nharms",
+          "Harmonics summed by --rescore_coherent (<=64)", false, 60, "int", cmd);
+      TCLAP::SwitchArg arg_rank_by_rescore("", "rank_by_rescore",
+          "Rank, distill and limit candidates by the coherent re-score instead of snr (needs --rescore_coherent). "
+          "This changes which duplicate is kept, so the candidate list differs from the default", cmd);
+      TCLAP::ValueArg<float> arg_rescore_min_snr("", "rescore_min_snr",
+          "Drop detections whose coherent re-score is below this (needs --rescore_coherent; 0 keeps all)",
+          false, 0.0, "float", cmd);
 
       TCLAP::SwitchArg arg_no_search("", "nosearch", "Do not search while dumping timeseries, no effect otherwise", cmd);
       TCLAP::SwitchArg arg_distill_circular_orbit_cands("", "distill_circular_orbit_cands", "Distill candidates from circular orbit searches", cmd);
@@ -287,10 +333,59 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       args.min_sigma         = arg_min_sigma.getValue();
       args.rank_by_sigma     = arg_rank_by_sigma.getValue();
       args.sigma_trials      = arg_sigma_trials.getValue();
-      args.coh_nharms        = arg_coh_nharms.getValue();
-      args.rank_by_coherent  = arg_rank_by_coherent.getValue();
-      args.min_coh_snr       = arg_min_coh_snr.getValue();
-      args.coherent          = arg_coherent.getValue() || args.rank_by_coherent || args.min_coh_snr > 0;
+      args.rescore_coherent  = arg_rescore_coherent.getValue();
+      args.rescore_nharms    = arg_rescore_nharms.getValue();
+      args.rank_by_rescore   = arg_rank_by_rescore.getValue();
+      args.rescore_min_snr   = arg_rescore_min_snr.getValue();
+      args.harmonic_sum      = arg_harmonic_sum.getValue();
+      args.coherent_harmonic_sum = (args.harmonic_sum == "coherent");
+      args.coherent_sum_nharms   = arg_coherent_sum_nharms.getValue();
+      args.coherent_sum_min_snr  = arg_coherent_sum_min_snr.getValue();
+      args.coherent_sum_maxdecim = arg_coherent_sum_maxdecim.getValue();
+      args.coherent_sum_dump_fft = arg_coherent_sum_dump_fft.getValue();
+
+      // Options that belong to a mode other than the one selected are rejected rather than
+      // silently ignored.  "Given" means given on the command line, whatever its value.
+      const std::string hs_flag = "--" + arg_harmonic_sum.getName() + " coherent";
+      const std::string rc_flag = "--" + arg_rescore_coherent.getName();
+      std::vector<TCLAP::Arg*> cohsum_opts;
+      cohsum_opts.push_back(&arg_coherent_sum_nharms);
+      cohsum_opts.push_back(&arg_coherent_sum_min_snr);
+      cohsum_opts.push_back(&arg_coherent_sum_maxdecim);
+      cohsum_opts.push_back(&arg_coherent_sum_dump_fft);
+      std::vector<TCLAP::Arg*> rescore_opts;
+      rescore_opts.push_back(&arg_rescore_nharms);
+      rescore_opts.push_back(&arg_rescore_min_snr);
+      rescore_opts.push_back(&arg_rank_by_rescore);
+      std::string conflict;
+      if (args.coherent_harmonic_sum) {
+        if (arg_rescore_coherent.isSet())
+          conflict = rc_flag + " re-scores the detections of the incoherent harmonic sum and cannot be used with "
+                     + hs_flag + "; remove " + rc_flag;
+        for (size_t i = 0; conflict.empty() && i < rescore_opts.size(); i++)
+          if (rescore_opts[i]->isSet())
+            conflict = "--" + rescore_opts[i]->getName() + " belongs to " + rc_flag
+                       + ", which cannot be used with " + hs_flag + "; remove --" + rescore_opts[i]->getName();
+      } else {
+        for (size_t i = 0; conflict.empty() && i < cohsum_opts.size(); i++)
+          if (cohsum_opts[i]->isSet())
+            conflict = "--" + cohsum_opts[i]->getName() + " applies only to the coherent harmonic sum; add "
+                       + hs_flag + " or remove --" + cohsum_opts[i]->getName();
+        for (size_t i = 0; conflict.empty() && !arg_rescore_coherent.isSet() && i < rescore_opts.size(); i++)
+          if (rescore_opts[i]->isSet())
+            conflict = "--" + rescore_opts[i]->getName() + " needs " + rc_flag + "; add " + rc_flag
+                       + " or remove --" + rescore_opts[i]->getName();
+      }
+      if (conflict.empty() && args.coherent_harmonic_sum) {
+        if (args.coherent_sum_nharms < 2 || args.coherent_sum_nharms > 64)
+          conflict = "--" + arg_coherent_sum_nharms.getName() + " must be between 2 and 64";
+        else if (args.coherent_sum_maxdecim < 1)
+          conflict = "--" + arg_coherent_sum_maxdecim.getName() + " must be at least 1";
+      }
+      if (!conflict.empty()) {
+        std::cerr << "Error: " << conflict << std::endl;
+        return false;
+      }
 
 
     }catch (TCLAP::ArgException &e) {
