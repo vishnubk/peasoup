@@ -24,9 +24,9 @@ CHUNK = 64 << 20
 def read_header(path):
     """Return (header_bytes, dict of keyword -> (offset_of_value, format, value))."""
     with open(path, 'rb') as f:
-        def read_str():
+        def read_str(allow_empty=False):  # keywords are never empty; values may be (HTRU's rawdatafile is)
             n = struct.unpack('<i', f.read(4))[0]
-            if not 0 < n < 80:
+            if not (0 if allow_empty else 1) <= n < 80:
                 raise ValueError(f'{path}: not a SIGPROC header (string length {n})')
             return f.read(n).decode()
         if read_str() != 'HEADER_START':
@@ -40,7 +40,7 @@ def read_header(path):
             if key == 'HEADER_END':
                 break
             if key in ('source_name', 'rawdatafile'):
-                keys[key] = (None, 's', read_str())
+                keys[key] = (None, 's', read_str(allow_empty=True))
             elif key in ints:
                 keys[key] = (f.tell(), '<i', struct.unpack('<i', f.read(4))[0])
             elif key in doubles:
