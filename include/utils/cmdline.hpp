@@ -130,7 +130,11 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
 					      false, get_utc_str(), "string",cmd);
 
       TCLAP::ValueArg<std::string> arg_killfilename("k", "killfile",
-						    "Channel mask file",
+						    "Channel mask file: one line per channel, 1 = keep, 0 = zap. Line 1 is the "
+						    "HIGHEST frequency channel for every input, as in digifil/filtool filterbanks; "
+						    "inputs stored low to high (MeerKAT PSRFITS, SIGPROC with foff > 0) are reversed "
+						    "on reading, so a mask in their own channel numbers must be reversed first (tac). "
+						    "peasoup prints the frequencies of lines 1 and N",
 						    false, "", "string",cmd);
 
       TCLAP::ValueArg<std::string> arg_zapfilename("z", "zapfile",

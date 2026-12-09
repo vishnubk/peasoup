@@ -27,6 +27,7 @@ struct SourceInfo {
   double tstart_mjd = 0; // MJD of the first sample
   uint64_t nsamples = 0;
   double fch1 = 0, foff = 0;  // MHz, as DELIVERED: fch1 is the highest channel and foff < 0
+  bool reversed = false;      // stored low to high (foff > 0, or ascending DAT_FREQ) and reversed on reading
   std::string source_name;
   int telescope_id = 0;
   double src_raj = 0, src_dej = 0;  // SIGPROC encodings (hhmmss.s, ddmmss.s)

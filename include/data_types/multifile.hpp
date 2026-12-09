@@ -43,6 +43,34 @@ struct MultiFileOptions {
 
 inline const char* input_format_name(InputFormat f) { return f == InputFormat::Psrfits ? "PSRFITS" : "SIGPROC"; }
 
+// The stock SigprocFilterbank (and so the stock results, byte for byte) only for one SIGPROC file of 1-16 bits stored
+// high to low frequency, with no reader options. Everything else goes to MultiFileFilterbank: 32-bit (dedisp would read
+// it as unsigned ints) and foff > 0 (reversed on reading, so channel 0, and killfile line 1, is always the highest
+// frequency, whatever the input).
+inline bool use_stock_reader(size_t nfiles, unsigned downsamp, bool requantise, InputFormat format, int nbits,
+                             double foff) {
+  return nfiles == 1 && downsamp == 1 && !requantise && format == InputFormat::Sigproc && nbits != 32 && foff < 0;
+}
+
+// What peasoup prints when -k is given: which killfile line is which frequency, and, if any input stored its channels
+// low to high (MeerKAT PSRFITS, SIGPROC with foff > 0), that a killfile in that file's own channel numbers must be
+// reversed first.
+inline std::string killfile_order_note(double fch1, double foff, unsigned nchans,
+                                       const std::vector<std::string>& reversed_paths) {
+  std::ostringstream s;
+  s << std::fixed << std::setprecision(3);
+  s << "killfile: line 1 is the highest frequency, " << fch1 << " MHz; line " << nchans << " is the lowest, "
+    << fch1 + (nchans - 1) * foff << " MHz (peasoup counts channels from the top of the band, as digifil and filtool"
+    << " filterbanks do)\n";
+  if (!reversed_paths.empty()) {
+    s << "killfile: NOTE " << reversed_paths.size() << " input file(s) store channels from low to high frequency and"
+      << " were reversed on reading, e.g. " << reversed_paths[0] << "\n"
+      << "killfile:   a killfile written in those files' own channel numbers (e.g. channels picked on the PSRFITS"
+      << " file in psrchive) would zap the mirror-image channels: reverse it first, e.g. tac old.txt > new.txt\n";
+  }
+  return s.str();
+}
+
 class MultiFileFilterbank : public Filterbank {
  public:
   MultiFileFilterbank(const std::vector<std::string>& paths, const MultiFileOptions& opts, std::size_t start_sample,
@@ -196,6 +224,13 @@ class MultiFileFilterbank : public Filterbank {
   }
 
   const std::vector<std::string>& ordered_paths() const { return ordered_paths_; }
+  // Inputs whose channels were stored low to high and reversed on reading (in time order).
+  std::vector<std::string> reversed_paths() const {
+    std::vector<std::string> r;
+    for (const auto& s : sources_)
+      if (s->info().reversed) r.push_back(s->info().path);
+    return r;
+  }
   InputFormat input_format() const { return sources_[0]->info().format; }
   double chan_dm() const { return sources_[0]->info().chan_dm; }
   unsigned out_nbits() const { return out_nbits_; }

@@ -211,5 +211,31 @@ int main() {
     CHECK_THROWS(two(1), "--downsamp");
     CHECK_EQ(two(2), 1200000000u);
   }
+  {  // killfile channel order: always counted from the highest frequency; inputs reversed on reading are named
+    auto has = [](const std::string& s, const char* t) { return s.find(t) != std::string::npos; };
+    MultiFileOptions plain;
+    MultiFileFilterbank asc({fixture("sig_8bit_asc.fil")}, plain, 0, 0);
+    CHECK(asc.reversed_paths() == std::vector<std::string>{fixture("sig_8bit_asc.fil")});
+    MultiFileFilterbank desc({fixture("sig_8bit.fil")}, plain, 0, 0);
+    CHECK(desc.reversed_paths().empty());
+    const std::string note = killfile_order_note(1087.875, -0.53125, 1024, {});
+    CHECK(has(note, "line 1 is the highest frequency, 1087.875 MHz"));
+    CHECK(has(note, "line 1024 is the lowest, 544.406 MHz"));
+    CHECK(!has(note, "tac"));
+    const std::string rev = killfile_order_note(1087.875, -0.53125, 1024, {"/a/x.sf", "/a/y.sf"});
+    CHECK(has(rev, "2 input file(s) store channels from low to high frequency"));
+    CHECK(has(rev, "/a/x.sf"));
+    CHECK(has(rev, "tac"));
+  }
+  {  // the stock reader only for one descending 1-16-bit SIGPROC file with no reader options
+    CHECK(use_stock_reader(1, 1, false, InputFormat::Sigproc, 8, -1.0));
+    CHECK(use_stock_reader(1, 1, false, InputFormat::Sigproc, 2, -1.0));
+    CHECK(!use_stock_reader(1, 1, false, InputFormat::Sigproc, 8, +1.0));  // ascending: reversed by the new reader
+    CHECK(!use_stock_reader(1, 1, false, InputFormat::Sigproc, 32, -1.0));
+    CHECK(!use_stock_reader(2, 1, false, InputFormat::Sigproc, 8, -1.0));
+    CHECK(!use_stock_reader(1, 2, false, InputFormat::Sigproc, 8, -1.0));
+    CHECK(!use_stock_reader(1, 1, true, InputFormat::Sigproc, 8, -1.0));
+    CHECK(!use_stock_reader(1, 1, false, InputFormat::Psrfits, 8, -1.0));
+  }
   return test_main_result();
 }

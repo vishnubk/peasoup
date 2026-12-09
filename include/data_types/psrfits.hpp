@@ -137,6 +137,7 @@ class PsrfitsFile : public InputSource {
     fits_read_col(fptr_, TDOUBLE, col_freq_, 1, 1, nchan_, nullptr, freq.data(), &anynul, &st);
     check(st, "reading DAT_FREQ");
     ascending_ = nchan_ > 1 && freq[nchan_ - 1] > freq[0];
+    info_.reversed = ascending_;
     const double df = nchan_ > 1 ? (freq[nchan_ - 1] - freq[0]) / (nchan_ - 1) : key_dbl("CHAN_BW", 0.0, false);
     for (unsigned c = 0; c < nchan_; ++c)
       if (std::fabs(freq[c] - (freq[0] + c * df)) > 1e-6 * std::fabs(df) + 1e-9) {

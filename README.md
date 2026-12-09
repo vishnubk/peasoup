@@ -10,6 +10,7 @@
 
 * [New Features](#new-features-in-the-latest-version)
 * [Installation](#installation)
+* [Input Data: SIGPROC, PSRFITS, several files](#input-data-sigproc-psrfits-several-files)
 * [Acceleration Search](#acceleration-search)
 
   * [Basic Usage for Full Length Acceleration Search](#basic-usage-for-full-length-acceleration-search)
@@ -90,6 +91,49 @@ make install
 Peasoup supports GPU architectures from `sm_60` to `sm_90`. If you're using a different architecture, edit `Makefile.inc` and add the appropriate `-gencode` flags.
 
 ---
+
+## Input Data: SIGPROC, PSRFITS, several files
+
+`-i` takes one or more files: SIGPROC filterbanks (1, 2, 4, 8, 16 or 32-bit) or PSRFITS search-mode files (1, 2, 4,
+8, 16-bit or float; e.g. MeerKAT PTUSE). The format is detected from the file itself.
+
+```bash
+peasoup -i obs/2022-02-06-13:03:*.sf --downsamp 4 --dm_start 50 --dm_end 54 -k mask.txt -o out ...
+```
+
+* **Several files** are joined in time, sorted by start time. As in dspsr, files that are not contiguous (a time gap or
+  overlap of 0.9 samples or more) are an error that names the two files and the gap; `--cont` joins them regardless, in
+  the order given.
+* **`--downsamp N`** (or PRESTO's `-downsamp N`) sums N samples. SIGPROC integer data stay integers (8/16/32 bits as
+  needed). Everything else (PSRFITS, 32-bit SIGPROC, SIGPROC stored low to high) is read as floats and scaled to 8 bits
+  per channel from the mean and standard deviation of each channel over the first 10 s; `--rescale_interval S`
+  re-measures them every S seconds instead.
+* **PSRFITS scales, offsets and weights** (DAT_SCL, DAT_OFFS, DAT_WTS) are applied by default, as PRESTO does;
+  `-noscales`, `-nooffsets`, `-noweights` turn each off. Polarisations: AA+BB is summed (AABBCRCI, AABB); Stokes I is used
+  for IQUV.
+* **`--cdm`** defaults to the PSRFITS CHAN_DM (the coherent DM of PTUSE data); give `--cdm` to override it.
+* A single SIGPROC file with none of these options is read exactly as before.
+
+### Channel mask (`-k`): line 1 is the highest frequency
+
+The killfile has one line per channel, `1` = keep and `0` = zap. **Line 1 is always the highest-frequency channel**,
+whatever order the input file stores its channels in, the same as filterbanks written by digifil and filtool. So a mask
+made for a digifil or filtool filterbank of the same data works unchanged on the PSRFITS files.
+
+MeerKAT PSRFITS files (and SIGPROC files with a positive `foff`) store channels from low to high frequency; peasoup
+reverses them on reading. A mask written in such a file's own channel numbers, for example channels picked on the
+PSRFITS file in psrchive, must be reversed first, or it zaps the mirror-image channels:
+
+```bash
+tac mask_in_file_order.txt > mask.txt
+```
+
+peasoup prints the frequencies of line 1 and the last line whenever `-k` is given, and names any input it reversed:
+
+```text
+killfile: line 1 is the highest frequency, 1087.869 MHz; line 1024 is the lowest, 544.531 MHz (peasoup counts ...)
+killfile: NOTE 2 input file(s) store channels from low to high frequency and were reversed on reading, e.g. ...
+```
 
 ## Acceleration Search
 

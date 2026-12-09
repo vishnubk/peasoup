@@ -39,6 +39,7 @@ class SigprocSource : public InputSource {
     const uint64_t nsamples = (file_size - hdr_.size) / bytes_per_sample_;
 
     flip_ = hdr_.foff > 0;
+    info_.reversed = flip_;
     info_.path = path;
     info_.format = InputFormat::Sigproc;
     info_.nchans = (unsigned)hdr_.nchans;

@@ -23,3 +23,6 @@ bin_v4/
 
 # Generated unit-test fixtures (bin/tests/ is covered by bin/)
 tests/fixtures/out/
+# core dumps and Python caches from local test runs
+core.*
+__pycache__/

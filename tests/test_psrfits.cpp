@@ -91,6 +91,16 @@ int main() {
     check_read(*src, ptuse + "." + v.suffix + ".expected", start, n);
   }
 
+  {  // MeerKAT stores channels low to high: reversed on reading, and the source says so
+    std::unique_ptr<InputSource> asc, desc;
+    capture_cerr([&] {
+      asc = open_source(fixture("pf_8bit_aabbcrci_asc.sf"), PsrfitsOptions());
+      desc = open_source(fixture("pf_desc_freq.sf"), PsrfitsOptions());
+    });
+    CHECK(asc->info().reversed);
+    CHECK(!desc->info().reversed);
+  }
+
   // A polarisation layout we do not know how to combine is an error, not a guess.
   std::string w = capture_cerr([] {
     CHECK_THROWS(open_source(fixture("pf_bad_poltype.sf"), PsrfitsOptions()), "unsupported POL_TYPE XXYY");

@@ -652,20 +652,20 @@ int main(int argc, char **argv)
 
   timers["reading"].start();
   // ---- input reader (feat/psrfits-input) ----
-  // One SIGPROC file of 1-16 bits with no reader options -> the stock SigprocFilterbank, unchanged.
-  // Anything else (several files, PSRFITS, 32-bit, --downsamp, --requantise) -> MultiFileFilterbank.
+  // One SIGPROC file of 1-16 bits, stored high to low, with no reader options -> the stock SigprocFilterbank, unchanged.
+  // Anything else (several files, PSRFITS, 32-bit, foff > 0, --downsamp, --requantise) -> MultiFileFilterbank.
   std::unique_ptr<Filterbank> filobj_ptr;
   MultiFileFilterbank* multi = nullptr;
   SigprocHeader header;
   try {
-    bool stock_reader = args.infilenames.size() == 1 && args.downsamp == 1 && !args.requantise
-                        && sniff_format(filename) == InputFormat::Sigproc;
-    if (stock_reader) {  // 32-bit SIGPROC is misread by dedisp as unsigned ints: send it to the float path
+    const InputFormat format = sniff_format(filename);
+    SigprocHeader peek;
+    if (format == InputFormat::Sigproc) {
       std::ifstream hdr_in(filename.c_str(), std::ifstream::in | std::ifstream::binary);
-      SigprocHeader peek;
       read_header(hdr_in, peek);
-      stock_reader = peek.nbits != 32;
     }
+    const bool stock_reader = use_stock_reader(args.infilenames.size(), args.downsamp, args.requantise, format,
+                                               peek.nbits, peek.foff);
     if (stock_reader) {
       SigprocFilterbank* sp = new SigprocFilterbank(filename, args.start_sample, args.nsamples);
       filobj_ptr.reset(sp);
@@ -702,8 +702,8 @@ int main(int argc, char **argv)
   }
   Filterbank& filobj = *filobj_ptr;
   if (args.killfilename != "")
-    std::cout << "killfile: channel 0 = " << filobj.get_fch1() << " MHz, channel " << filobj.get_nchans() - 1
-              << " = " << filobj.get_fch1() + (filobj.get_nchans() - 1) * filobj.get_foff() << " MHz" << std::endl;
+    std::cout << killfile_order_note(filobj.get_fch1(), filobj.get_foff(), filobj.get_nchans(),
+                                     multi ? multi->reversed_paths() : std::vector<std::string>());
   timers["reading"].stop();
 
   if (args.progress_bar){

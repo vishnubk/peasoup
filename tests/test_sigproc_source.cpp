@@ -57,6 +57,9 @@ int main() {
     std::fprintf(stderr, "-- %s\n", name);
     check_sigproc_fixture(name);
   }
+  // channels stored low to high are reversed on reading, and the source says so (the killfile note names such files)
+  CHECK(SigprocSource(fixture("sig_8bit_asc.fil")).info().reversed);
+  CHECK(!SigprocSource(fixture("sig_8bit.fil")).info().reversed);
   CHECK_THROWS(sniff_format(fixture("sig_badmagic.bin")), "unrecognised input format: fixtures/out/sig_badmagic.bin");
   CHECK_THROWS(sniff_format(fixture("does_not_exist.fil")), "cannot open");
   return test_main_result();
