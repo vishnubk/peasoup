@@ -2,6 +2,8 @@
 #include <tclap/CmdLine.h>
 #include <string>
 #include <iostream>
+#include <vector>
+#include <ctime>
 
 struct CmdLineOptions {
   std::string infilename;
@@ -51,7 +53,16 @@ struct CmdLineOptions {
   int coh_nharms;
   bool rank_by_coherent;
   float min_coh_snr;
-
+  // ---- input reader (feat/psrfits-input) ----
+  std::vector<std::string> infilenames; // -i FILE [FILE ...] (SIGPROC or PSRFITS); infilename == infilenames[0]
+  bool cont;                // join files even when not contiguous in time (dspsr -cont, PulsarX --cont)
+  unsigned downsamp;        // PRESTO -downsamp: average this many samples (1 = none)
+  bool noscales;            // PRESTO -noscales:  ignore PSRFITS DAT_SCL
+  bool nooffsets;           // PRESTO -nooffsets: ignore PSRFITS DAT_OFFS
+  bool noweights;           // PRESTO -noweights: ignore PSRFITS DAT_WTS
+  double rescale_interval;  // s; 0 = per-channel mean/sigma measured once over the first 10 s and held
+  bool requantise;          // force the float -> 8-bit path even for 1-16 bit SIGPROC input (testing)
+  bool cdm_given;           // --cdm was on the command line (else PSRFITS CHAN_DM is used)
 };
 
 struct FFACmdLineOptions {
@@ -88,6 +99,22 @@ std::string get_default_ffa_output_filename()
   return std::string(buf);
 }
 
+// PRESTO spells these with one dash; TCLAP needs two for long names. Exactly these five words are rewritten;
+// every other argument (including -d, -k, ...) is passed through unchanged.
+inline std::vector<std::string> normalise_presto_style_args(int argc, char** argv)
+{
+  static const char* presto_flags[] = {"-downsamp", "-cont", "-noscales", "-nooffsets", "-noweights"};
+  std::vector<std::string> out;
+  out.reserve(argc);
+  for (int i = 0; i < argc; ++i) {
+    std::string word(argv[i]);
+    for (const char* flag : presto_flags)
+      if (word == flag) { word = "-" + word; break; }
+    out.push_back(word);
+  }
+  return out;
+}
+
 bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
 {
   try
@@ -95,7 +122,7 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       TCLAP::CmdLine cmd("Peasoup - a GPU pulsar search pipeline that performs Polynomial and Keplerian parameter searches", ' ', "2.0");
 
       TCLAP::ValueArg<std::string> arg_infilename("i", "inputfile",
-						  "File to process (.fil)",
+						  "File(s) to process: SIGPROC filterbank or PSRFITS search mode. Several files may follow -i; they are sorted by start time and joined (see --cont)",
                                                   true, "", "string", cmd);
 
       TCLAP::ValueArg<std::string> arg_outdir("o", "outdir",
@@ -242,9 +269,57 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       TCLAP::ValueArg<std::string> arg_keplerian_template_bank_filename("K", "keplerian_template_bank_file",
                                                                          "filename of keplerian template bank",
                                                                          false, "none", "string", cmd);
-      
 
-      cmd.parse(argc, argv);
+      // ---- input reader (feat/psrfits-input) ----
+      TCLAP::ValueArg<unsigned> arg_downsamp("", "downsamp",
+        "Average this many input samples together before searching (PRESTO -downsamp; -downsamp also accepted)",
+        false, 1, "unsigned", cmd);
+      TCLAP::SwitchArg arg_cont("", "cont",
+        "Join input files even if they are not contiguous in time (as dspsr -cont / PulsarX --cont); -cont also accepted", cmd);
+      TCLAP::SwitchArg arg_noscales("", "noscales", "PSRFITS: do not apply DAT_SCL (PRESTO -noscales)", cmd);
+      TCLAP::SwitchArg arg_nooffsets("", "nooffsets", "PSRFITS: do not apply DAT_OFFS (PRESTO -nooffsets)", cmd);
+      TCLAP::SwitchArg arg_noweights("", "noweights", "PSRFITS: do not apply DAT_WTS (PRESTO -noweights)", cmd);
+      TCLAP::ValueArg<double> arg_rescale_interval("", "rescale_interval",
+        "When converting to 8 bits (PSRFITS, 32-bit, --requantise): re-measure each channel's mean/sigma every this "
+        "many seconds (digifil uses 10). 0 = measure once over the first 10 s and hold it",
+        false, 0.0, "seconds", cmd);
+      TCLAP::SwitchArg arg_requantise("", "requantise",
+        "Convert 1-16 bit SIGPROC input through the same float -> 8-bit path as PSRFITS (for tests)", cmd);
+      TCLAP::UnlabeledMultiArg<std::string> arg_more_inputs("more_inputs", "further input files after -i",
+                                                             false, "file", cmd);
+
+      std::vector<std::string> words = normalise_presto_style_args(argc, argv);
+      std::vector<char*> word_ptrs;
+      for (auto& w : words) word_ptrs.push_back(&w[0]);
+      word_ptrs.push_back(nullptr);
+      cmd.parse((int)words.size(), word_ptrs.data());
+
+      // TCLAP hands any unmatched word to the unlabeled list, so an unknown option lands there: reject it.
+      for (const auto& extra : arg_more_inputs.getValue())
+        if (!extra.empty() && extra[0] == '-') {
+          std::cerr << "Error: unknown option " << extra << " (see --help)" << std::endl;
+          return false;
+        }
+      if (arg_downsamp.getValue() < 1) {
+        std::cerr << "Error: --downsamp must be at least 1" << std::endl;
+        return false;
+      }
+      if (arg_rescale_interval.getValue() < 0) {
+        std::cerr << "Error: --rescale_interval must be >= 0 (0 = constant)" << std::endl;
+        return false;
+      }
+      args.infilenames.clear();
+      args.infilenames.push_back(arg_infilename.getValue());
+      for (const auto& extra : arg_more_inputs.getValue()) args.infilenames.push_back(extra);
+      args.cont              = arg_cont.getValue();
+      args.downsamp          = arg_downsamp.getValue();
+      args.noscales          = arg_noscales.getValue();
+      args.nooffsets         = arg_nooffsets.getValue();
+      args.noweights         = arg_noweights.getValue();
+      args.rescale_interval  = arg_rescale_interval.getValue();
+      args.requantise        = arg_requantise.getValue();
+      args.cdm_given         = arg_cdm.isSet();
+
       args.infilename        = arg_infilename.getValue();
       args.outdir            = arg_outdir.getValue();
       args.killfilename      = arg_killfilename.getValue();
