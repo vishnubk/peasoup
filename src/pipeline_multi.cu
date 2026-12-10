@@ -857,12 +857,8 @@ int main(int argc, char **argv)
   CandidateCollection dm_cands;
   CoherentSumRunInfo cohsum_info;
 
-  if (args.coherent_harmonic_sum) {
-    if (args.verbose)
-      std::cout << "Coherent harmonic sum selected: -n/--nharmonics is not used" << std::endl;
-    if (!args.coherent_sum_dump_fft.empty())
-      std::filesystem::create_directories(args.coherent_sum_dump_fft);
-  }
+  if (args.coherent_harmonic_sum && !args.coherent_sum_dump_fft.empty())
+    std::filesystem::create_directories(args.coherent_sum_dump_fft);
 
 
 

@@ -258,8 +258,9 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       TCLAP::ValueArg<std::string> arg_harmonic_sum("", "harmonic_sum",
           "How harmonics are combined when searching each spectrum: incoherent (sum of powers, the classic method) "
           "or coherent (sum of complex amplitudes with their phases, after Ransom 2026). The coherent harmonic sum "
-          "searches --min_freq to --max_freq, ignores -n, and writes its detections to overview.xml with snr and "
-          "sigma set to the coherent statistic. Each spectrum's detections are sifted as CoherentSearch.jl does: "
+          "searches --min_freq to --max_freq with its own --coherent_sum_* options (-m, -n, --min_sigma, --rank_by_sigma, "
+          "--sigma_trials and --single_precision_harmonic_sums belong to the incoherent harmonic sum and are refused), "
+          "and writes its detections to overview.xml with snr and sigma set to the coherent statistic. Each spectrum's detections are sifted as CoherentSearch.jl does: "
           "duplicates, then harmonics, then periodic combs (detections whose power sits in a few high harmonics, "
           "such as a subharmonic of a bright pulsar)",
           false, "incoherent", &harmonic_sum_constraint, cmd);
@@ -371,9 +372,26 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       rescore_opts.push_back(&arg_rescore_nharms);
       rescore_opts.push_back(&arg_rescore_min_snr);
       rescore_opts.push_back(&arg_rank_by_rescore);
+      // Options of the incoherent harmonic sum and its peak finder, which the coherent harmonic
+      // sum does not use, with what to use instead.
+      std::vector<std::pair<TCLAP::Arg*, std::string>> incoherent_opts;
+      incoherent_opts.push_back(std::make_pair(&arg_min_snr, "use --" + arg_coherent_sum_min_snr.getName()));
+      incoherent_opts.push_back(std::make_pair(&arg_nharmonics, "use --" + arg_coherent_sum_nharms.getName()));
+      incoherent_opts.push_back(std::make_pair(&arg_min_sigma, "the coherent statistic has no calibrated sigma"));
+      incoherent_opts.push_back(std::make_pair(&arg_rank_by_sigma, "the coherent statistic has no calibrated sigma"));
+      incoherent_opts.push_back(std::make_pair(&arg_sigma_trials, "the coherent statistic has no calibrated sigma"));
+      incoherent_opts.push_back(std::make_pair(&arg_single_precision_harmonic_sums, "it has no effect there"));
+      auto flag_name = [](TCLAP::Arg* a) {
+        return (a->getFlag().empty() ? "" : "-" + a->getFlag() + "/") + "--" + a->getName();
+      };
       std::string conflict;
       if (args.coherent_harmonic_sum) {
-        if (arg_rescore_coherent.isSet())
+        for (size_t i = 0; conflict.empty() && i < incoherent_opts.size(); i++)
+          if (incoherent_opts[i].first->isSet())
+            conflict = flag_name(incoherent_opts[i].first) + " applies to the incoherent harmonic sum, not to "
+                       + hs_flag + "; " + incoherent_opts[i].second + " or remove "
+                       + flag_name(incoherent_opts[i].first);
+        if (conflict.empty() && arg_rescore_coherent.isSet())
           conflict = rc_flag + " re-scores the detections of the incoherent harmonic sum and cannot be used with "
                      + hs_flag + "; remove " + rc_flag;
         for (size_t i = 0; conflict.empty() && i < rescore_opts.size(); i++)
