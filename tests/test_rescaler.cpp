@@ -121,5 +121,29 @@ int main() {
       }
     }
   }
+  {  // a NaN or Inf in the statistics window is left out of the mean and sigma, not spread over the channel
+    const uint64_t total = 400;
+    std::vector<float> d = data(total);
+    d[17 * NCH + 0] = std::numeric_limits<float>::quiet_NaN();
+    d[30 * NCH + 1] = std::numeric_limits<float>::infinity();
+    ChannelRescaler r(NCH, total, total, 0, [&](uint64_t start, uint64_t n, float* out) {
+      std::copy(d.begin() + start * NCH, d.begin() + (start + n) * NCH, out);
+    });
+    std::vector<uint8_t> out(total * NCH);
+    r.quantise(0, total, d.data(), out.data());
+    for (unsigned c : {0u, 1u}) {
+      std::vector<float> finite;
+      for (uint64_t s = 0; s < total; ++s)
+        if (std::isfinite(d[s * NCH + c])) finite.push_back(d[s * NCH + c]);
+      double m = 0, ss = 0;
+      for (float v : finite) m += v;
+      m /= finite.size();
+      for (float v : finite) ss += (v - m) * (v - m);
+      const double sd = std::sqrt(ss / finite.size());
+      const uint64_t s = 5;  // any finite sample: digitised with the finite-only statistics
+      CHECK_EQ(out[s * NCH + c], ChannelRescaler::digitise((float)((d[s * NCH + c] - m) / sd)));
+    }
+    CHECK_EQ(out[17 * NCH + 0], (uint8_t)128);  // the NaN itself -> the mean
+  }
   return test_main_result();
 }

@@ -71,23 +71,29 @@ class ChannelRescaler {
     st.mean.assign(nchans_, 0.0);
     st.sigma.assign(nchans_, 1.0);
     if (b > a) {
-      // two passes (mean, then squared deviations), summed in sample order, in double
+      // two passes (mean, then squared deviations), summed in sample order, in double. NaN/Inf samples are left
+      // out, so one bad value does not turn the whole channel into a constant.
       std::vector<double> sum(nchans_, 0.0), ss(nchans_, 0.0);
-      for_each_chunk(a, b, [&](const float* x, uint64_t n) {
-        for (uint64_t s = 0; s < n; ++s)
-          for (unsigned c = 0; c < nchans_; ++c) sum[c] += x[s * nchans_ + c];
-      });
-      const double count = (double)(b - a);
-      for (unsigned c = 0; c < nchans_; ++c) st.mean[c] = sum[c] / count;
+      std::vector<uint64_t> count(nchans_, 0);
       for_each_chunk(a, b, [&](const float* x, uint64_t n) {
         for (uint64_t s = 0; s < n; ++s)
           for (unsigned c = 0; c < nchans_; ++c) {
-            const double d = x[s * nchans_ + c] - st.mean[c];
+            const float v = x[s * nchans_ + c];
+            if (std::isfinite(v)) { sum[c] += v; ++count[c]; }
+          }
+      });
+      for (unsigned c = 0; c < nchans_; ++c) st.mean[c] = count[c] ? sum[c] / count[c] : 0.0;
+      for_each_chunk(a, b, [&](const float* x, uint64_t n) {
+        for (uint64_t s = 0; s < n; ++s)
+          for (unsigned c = 0; c < nchans_; ++c) {
+            const float v = x[s * nchans_ + c];
+            if (!std::isfinite(v)) continue;
+            const double d = v - st.mean[c];
             ss[c] += d * d;
           }
       });
       for (unsigned c = 0; c < nchans_; ++c) {
-        const double sigma = std::sqrt(ss[c] / count);
+        const double sigma = count[c] ? std::sqrt(ss[c] / count[c]) : 0.0;
         st.sigma[c] = (sigma > 0 && std::isfinite(sigma)) ? sigma : 1.0;
       }
     }
