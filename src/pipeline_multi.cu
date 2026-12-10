@@ -627,8 +627,9 @@ int main(int argc, char **argv)
 
   CmdLineOptions args;
   ProgressMonitor* progPtr = nullptr;
+  // read_cmdline_options has already said what is wrong on stderr.
   if (!read_cmdline_options(args,argc,argv))
-    ErrorChecker::throw_error("Failed to parse command line arguments.");
+    return EXIT_FAILURE;
 
   int nthreads = std::min(Utils::gpu_count(),args.max_num_threads);
   nthreads = std::max(1,nthreads);
