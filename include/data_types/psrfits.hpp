@@ -13,6 +13,7 @@
 */
 #pragma once
 #include <fitsio.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <cctype>
@@ -103,6 +104,7 @@ class PsrfitsFile : public InputSource {
     fits_get_num_rows(fptr_, &nrows, &st);
     check(st, "reading the number of rows");
     nrows_ = nrows;
+    check_not_truncated(path, nrows, tbin);
 
     if (nbin != 1) throw std::runtime_error(path + ": NBIN = " + std::to_string(nbin) + "; search mode needs NBIN = 1");
     if (nbits_ != 1 && nbits_ != 2 && nbits_ != 4 && nbits_ != 8 && nbits_ != 16 && nbits_ != 32)
@@ -221,6 +223,34 @@ class PsrfitsFile : public InputSource {
     s.erase(0, s.find_first_not_of(" \t"));
     s.erase(s.find_last_not_of(" \t") + 1);
     return s;
+  }
+
+  // A recording stopped mid-write leaves a SUBINT table shorter than NAXIS2 promises; cfitsio would only fail
+  // partway through the search. Compare the file size with the end of the table the header describes.
+  void check_not_truncated(const std::string& path, long nrows, double tbin) {
+    for (const char* z : {".gz", ".bz2", ".Z", ".zip"}) {  // cfitsio decompresses these: sizes don't compare
+      const std::string ext(z);
+      if (path.size() > ext.size() && path.compare(path.size() - ext.size(), ext.size(), ext) == 0) return;
+    }
+    struct stat sb;
+    if (stat(path.c_str(), &sb) != 0) return;  // e.g. a cfitsio extended file name: leave it to cfitsio
+    int st = 0;
+    LONGLONG head = 0, data = 0, end = 0;
+    long row_bytes = 0;
+    fits_get_hduaddrll(fptr_, &head, &data, &end, &st);
+    fits_read_key(fptr_, TLONG, "NAXIS1", &row_bytes, nullptr, &st);
+    if (st != 0 || row_bytes <= 0 || (LONGLONG)sb.st_size >= end) return;
+    const long complete = std::max<long>(0, std::min<long>(nrows, (long)(((LONGLONG)sb.st_size - data) / row_bytes)));
+    const double row_s = (double)nsblk_ * tbin;
+    std::ostringstream msg;
+    msg << path << ": truncated: the header says " << nrows << " rows (" << nrows * row_s << " s) but the file is "
+        << sb.st_size << " bytes, " << (end - (LONGLONG)sb.st_size) << " short";
+    if (complete >= nrows)
+      msg << " (every row is there but the FITS end padding is missing, and cfitsio cannot read the last block)";
+    else
+      msg << "; it holds only " << complete << " complete rows (" << complete * row_s << " s)";
+    msg << ". Was the recording stopped while writing?";
+    throw std::runtime_error(msg.str());
   }
 
   void check(int st, const std::string& what) const {

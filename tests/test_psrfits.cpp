@@ -4,6 +4,9 @@
 #include <string>
 #include <vector>
 
+#include <cstdio>
+#include <fstream>
+#include <fitsio.h>
 #include "data_types/open_source.hpp"
 #include "test_util.hpp"
 
@@ -99,6 +102,37 @@ int main() {
     });
     CHECK(asc->info().reversed);
     CHECK(!desc->info().reversed);
+  }
+
+  // A file cut short (e.g. a recording stopped mid-write) is caught at open, naming the rows it really holds.
+  {
+    const std::string full = fixture("pf_8bit_inten.sf"), cut = fixture("tmp_cut.sf");
+    fitsfile* f = nullptr;
+    int st = 0;
+    long naxis1 = 0, naxis2 = 0;
+    LONGLONG head = 0, data = 0, end = 0;
+    fits_open_file(&f, full.c_str(), READONLY, &st);
+    fits_movnam_hdu(f, BINARY_TBL, (char*)"SUBINT", 0, &st);
+    fits_read_key(f, TLONG, "NAXIS1", &naxis1, nullptr, &st);
+    fits_read_key(f, TLONG, "NAXIS2", &naxis2, nullptr, &st);
+    fits_get_hduaddrll(f, &head, &data, &end, &st);
+    fits_close_file(f, &st);
+    CHECK_EQ(st, 0);
+    const std::vector<unsigned char> bytes = test_util::read_bytes(full);
+    auto write_first = [&](size_t n) { std::ofstream(cut, std::ios::binary).write((const char*)bytes.data(), n); };
+
+    write_first((size_t)(data + naxis1 * (naxis2 - 1) + naxis1 / 2));  // last row half written
+    CHECK_THROWS(open_source(cut, PsrfitsOptions()), "truncated");
+    CHECK_THROWS(open_source(cut, PsrfitsOptions()), "holds only " + std::to_string(naxis2 - 1) + " complete rows");
+
+    // every row present but the FITS end padding missing: cfitsio cannot read the last 2880-byte block, so also an error
+    write_first((size_t)(data + naxis1 * naxis2));
+    CHECK_THROWS(open_source(cut, PsrfitsOptions()), "truncated");
+    CHECK_THROWS(open_source(cut, PsrfitsOptions()), "end padding");
+
+    write_first(bytes.size());  // the whole file opens
+    CHECK_EQ(open_source(cut, PsrfitsOptions())->info().nsamples, (uint64_t)24);
+    std::remove(cut.c_str());
   }
 
   // A polarisation layout we do not know how to combine is an error, not a guess.
