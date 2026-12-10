@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -53,6 +54,19 @@ class InputSource {
 };
 
 // SIGPROC: int32 12 followed by "HEADER_START". FITS: a primary header card "SIMPLE  =" with value T.
+// "" when nsamps samples leave something to search after the largest dispersion delay (max_delay samples, at
+// DM max_dm); otherwise says what is wrong. Without this check the unsigned nsamps - max_delay wraps round and the
+// run fails deep inside dedispersion with a C++ library message.
+inline std::string too_short_for_dedispersion(uint64_t nsamps, uint64_t max_delay, double tsamp, double max_dm) {
+  if (nsamps == 0) return "the data to search hold no data samples (a header-only file?)";
+  if (nsamps > max_delay) return std::string();
+  std::ostringstream m;
+  m << "the data to search hold " << nsamps << " samples (" << nsamps * tsamp << " s), but the dispersion delay "
+    << "across the band at DM " << max_dm << " is " << max_delay << " samples (" << max_delay * tsamp
+    << " s): lower --dm_end or search a longer stretch of data";
+  return m.str();
+}
+
 inline InputFormat sniff_format(const std::string& path) {
   std::ifstream f(path, std::ios::binary);
   if (!f) throw std::runtime_error("cannot open input file: " + path);

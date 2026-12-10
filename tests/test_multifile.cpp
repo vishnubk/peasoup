@@ -236,6 +236,17 @@ int main() {
     CHECK(two.find("8 does not exist or cannot be read") != std::string::npos);
     CHECK(two.find("every word after -i that is not an option is read as an input file") != std::string::npos);
   }
+  {  // data too short to dedisperse: a message instead of an unsigned underflow deep in dedisp
+    CHECK_EQ(too_short_for_dedispersion(1000, 999, 64e-6, 100), std::string());
+    const std::string none = too_short_for_dedispersion(0, 0, 64e-6, 0);
+    CHECK(none.find("no data samples") != std::string::npos);
+    const std::string few = too_short_for_dedispersion(24, 1234, 64e-6, 202);
+    CHECK(few.find("24 samples") != std::string::npos);
+    CHECK(few.find("1234 samples") != std::string::npos);
+    CHECK(few.find("DM 202") != std::string::npos);
+    CHECK(few.find("--dm_end") != std::string::npos);
+    CHECK(!too_short_for_dedispersion(1234, 1234, 64e-6, 202).empty());  // nothing left after the delay
+  }
   {  // samples left over at the end by --downsamp are counted, so peasoup can say how many it drops
     auto dropped = [](unsigned downsamp) {
       std::vector<std::unique_ptr<InputSource>> s;

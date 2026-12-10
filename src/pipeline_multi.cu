@@ -721,6 +721,8 @@ try {
   if (args.progress_bar){
     printf("Filterbank Reading Complete\n");
   }
+  if (filobj.get_effective_nsamps() == 0)  // before anything divides by it; dedisperse() checks the DM delay
+    throw std::runtime_error(too_short_for_dedispersion(0, 0, filobj.get_tsamp(), 0));
   unsigned int size;
   if (args.size == 0){
     size =  Utils::prev_power_of_two(filobj.get_effective_nsamps()); // By this time  fft size = effective nsamps in the default case. 

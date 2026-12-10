@@ -1,5 +1,6 @@
 #pragma once
 #include "dedisp.h"
+#include <algorithm>
 #include <cstdlib>
 #include <vector>
 #include <string>
@@ -8,6 +9,7 @@
 #include <stdexcept>
 #include <data_types/timeseries.hpp>
 #include <data_types/filterbank.hpp>
+#include <data_types/input_source.hpp>
 #include <utils/exceptions.hpp>
 
 class Dedisperser {
@@ -112,6 +114,10 @@ void dedisperse(DispersionTrials<float>& trials,
 
     // Get the maximum delay introduced by dedispersion
     std::size_t max_delay = dedisp_get_max_delay(plan);
+    const std::string too_short = too_short_for_dedispersion(
+        effective_nsamps, max_delay, filterbank.get_tsamp(),
+        dm_list.empty() ? 0.0 : *std::max_element(dm_list.begin(), dm_list.end()));
+    if (!too_short.empty()) throw std::runtime_error(too_short);
 
     // Adjust the gulp size if necessary
     if (gulp < 2 * max_delay)
