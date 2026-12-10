@@ -18,6 +18,7 @@ RUN apt update -y && \
     make \
     emacs \
     zlib1g-dev \
+    libcfitsio-dev \
     g++ \
     uuid-runtime \
     python3 \

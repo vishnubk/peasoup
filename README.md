@@ -75,6 +75,9 @@ apptainer pull docker://vishnubk/peasoup
 
 ### Build from Source (Advanced)
 
+Needs the CUDA toolkit and cfitsio, which reads PSRFITS input (e.g. `apt install libcfitsio-dev` on Ubuntu, or build
+it from the [HEASARC source](https://heasarc.gsfc.nasa.gov/fitsio/)).
+
 ```bash
 git clone https://github.com/vishnubk/dedisp.git
 cd dedisp
