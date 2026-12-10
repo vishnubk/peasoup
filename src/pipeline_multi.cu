@@ -33,6 +33,7 @@
 #include "cufft.h"
 #include "pthread.h"
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -101,6 +102,27 @@ private:
                              // not noise-like
   long cohsum_zapped_samples = 0;   // normalisation-sample bins the birdie list zaps
   long cohsum_zap_intervals = 0;    // and the zap intervals that reach into the sample
+  // The trial being searched, for the report of a failure (see fail).
+  float cur_dm = 0, cur_acc = 0;
+  double cur_n = 0, cur_a1 = 0, cur_phi = 0;
+  bool cur_in_spectrum = false;     // false while the DM's time series is being prepared
+
+  // An exception cannot leave a worker thread (std::terminate), and unwinding further than
+  // this can throw again from the destructors of CUDA objects.  Report the trial and end the
+  // process here, without writing overview.xml for an incomplete search.
+  [[noreturn]] void fail(const char* what) {
+      std::ostringstream s;
+      s << std::setprecision(9) << "Error: search failed at DM " << cur_dm;
+      if (cur_in_spectrum) {
+          if (keplerian_tb) s << ", orbit template n " << cur_n << " a1 " << cur_a1 << " phi " << cur_phi;
+          else s << ", acceleration " << cur_acc << " m/s/s";
+      }
+      s << ": " << what << "\n";
+      std::cout << std::flush;
+      std::cerr << s.str() << std::flush;
+      std::fflush(nullptr);
+      std::_Exit(EXIT_FAILURE);
+  }
 
   void preprocess_time_series(DedispersedTimeSeries<DedispOutputType>& tim,
     ReusableDeviceTimeSeries<float, DedispOutputType>& d_tim) {
@@ -177,6 +199,9 @@ void run_search_and_find_candidates(DeviceTimeSeries<float>& d_tim_resampled,
     CandidateCollection& output_cands,
     float mean, float std, unsigned int size) {
 
+    cur_acc = trial_cands.acc;
+    cur_n = trial_cands.n; cur_a1 = trial_cands.a1; cur_phi = trial_cands.phi;
+    cur_in_spectrum = true;
     if (args.verbose) std::cout << "Executing forward FFT\n";
     r2cfft.execute(d_tim_resampled.get_data(), d_fseries.get_data());
     if (cohsum) {
@@ -698,50 +723,58 @@ public:
 
 
 	PUSH_NVTX_RANGE("DM-Loop",0)
-    while (true) {
-        idx = manager.get_dm_trial_idx();
-        trials.get_idx(idx, tim, size);
-        if (idx == -1) break;
-        spectrum_in_dm = 0;
-        //Start processing
-        preprocess_time_series(tim, d_tim);
-        remove_rednoise_and_zap(d_tim, r2cfft, c2rfft, d_fseries, d_pspec, rednoise, bzap, former, mean, rms, std);
+    try {
+        while (true) {
+            idx = manager.get_dm_trial_idx();
+            trials.get_idx(idx, tim, size);
+            if (idx == -1) break;
+            cur_dm = tim.get_dm();
+            cur_in_spectrum = false;
+            spectrum_in_dm = 0;
+            //Start processing
+            preprocess_time_series(tim, d_tim);
+            remove_rednoise_and_zap(d_tim, r2cfft, c2rfft, d_fseries, d_pspec, rednoise, bzap, former, mean, rms, std);
 
-        if (keplerian_tb) {
+            if (keplerian_tb) {
             
-            if (args.verbose) std::cout << "Searching Keplerian templates for DM " << tim.get_dm() << "\n";
+                if (args.verbose) std::cout << "Searching Keplerian templates for DM " << tim.get_dm() << "\n";
             
 
-            CandidateCollection keplerian_search_cands;
+                CandidateCollection keplerian_search_cands;
            
-            run_keplerian_search(
-                idx, *keplerian_tb, keplerian_search_cands, tim, d_tim, d_tim_resampled,
-                r2cfft, c2rfft, d_fseries, d_pspec, former, sums, harm_folder,
-                cand_finder, harm_finder, mean, std, size, tsamp, inverse_tsamp);
+                run_keplerian_search(
+                    idx, *keplerian_tb, keplerian_search_cands, tim, d_tim, d_tim_resampled,
+                    r2cfft, c2rfft, d_fseries, d_pspec, former, sums, harm_folder,
+                    cand_finder, harm_finder, mean, std, size, tsamp, inverse_tsamp);
             
-            if (args.distill_circular_orbit_cands) {
-                if (args.verbose) std::cout << "Distilling circular orbit candidates\n";
-                Template_Bank_Circular_Distiller circular_distiller(args.freq_tol,true);
-                dm_trial_cands.append(circular_distiller.distill(keplerian_search_cands.cands));
-            } else {
-                if (args.verbose) std::cout << "Not distilling circular orbit candidates\n";
-                dm_trial_cands.append(keplerian_search_cands.cands);
+                if (args.distill_circular_orbit_cands) {
+                    if (args.verbose) std::cout << "Distilling circular orbit candidates\n";
+                    Template_Bank_Circular_Distiller circular_distiller(args.freq_tol,true);
+                    dm_trial_cands.append(circular_distiller.distill(keplerian_search_cands.cands));
+                } else {
+                    if (args.verbose) std::cout << "Not distilling circular orbit candidates\n";
+                    dm_trial_cands.append(keplerian_search_cands.cands);
+                }
+            }
+
+            else {
+        
+                CandidateCollection accel_search_cands;
+            
+                // Acceleration search only
+                run_acceleration_search(
+                    idx, acc_plan, accel_search_cands, acc_list, tim, d_tim, d_tim_resampled, r2cfft, c2rfft,
+                    d_fseries, d_pspec, former, sums, harm_folder, cand_finder,
+                    harm_finder, mean, std, size);
+
+                if (args.verbose) std::cout << "Distilling accelerations" << std::endl;
+                dm_trial_cands.append(acc_still.distill(accel_search_cands.cands));
             }
         }
-
-        else {
-        
-            CandidateCollection accel_search_cands;
-            
-            // Acceleration search only
-            run_acceleration_search(
-                idx, acc_plan, accel_search_cands, acc_list, tim, d_tim, d_tim_resampled, r2cfft, c2rfft,
-                d_fseries, d_pspec, former, sums, harm_folder, cand_finder,
-                harm_finder, mean, std, size);
-
-            if (args.verbose) std::cout << "Distilling accelerations" << std::endl;
-            dm_trial_cands.append(acc_still.distill(accel_search_cands.cands));
-        }
+    } catch (const std::exception& e) {
+        fail(e.what());
+    } catch (...) {
+        fail("unknown error");
     }
 	POP_NVTX_RANGE
 
