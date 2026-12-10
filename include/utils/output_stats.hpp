@@ -15,6 +15,8 @@
 #include "cuda.h"
 #include <iomanip> // for std::setprecision
 #include <sstream> // for std::stringstream
+#include <utility>
+#include <vector>
 
 
 class OutputFileWriter {
@@ -92,7 +94,9 @@ public:
     root.append(segment_parameters);
   }
 
-  void add_search_parameters(CmdLineOptions& args, const Keplerian_TemplateBank_Reader* tb_reader = nullptr){
+  // derived: settings worked out at run time from the options and the data, appended in order.
+  void add_search_parameters(CmdLineOptions& args, const Keplerian_TemplateBank_Reader* tb_reader = nullptr,
+                             const std::vector<std::pair<std::string, std::string>>& derived = {}){
     XML::Element search_options("search_parameters");
     search_options.append(XML::Element("infilename",args.infilename));
     search_options.append(XML::Element("outdir",args.outdir));
@@ -131,6 +135,7 @@ public:
     search_options.append(XML::Element("template_bank_file", args.keplerian_tb_file));
     search_options.append(XML::Element("no_deredden", args.no_deredden));
     search_options.append(XML::Element("wide_deredden", args.wide_deredden));
+    for (const auto& kv : derived) search_options.append(XML::Element(kv.first, kv.second));
     
     if (tb_reader != nullptr) {
       for (auto const& kv : tb_reader->get_metadata()) {

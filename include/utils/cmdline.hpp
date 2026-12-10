@@ -238,10 +238,12 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       TCLAP::SwitchArg arg_single_precision_harmonic_sums("", "single_precision_harmonic_sums", "Perform harmonic sums with single precision instead of double.", cmd);
       TCLAP::SwitchArg arg_no_deredden("", "no_deredden", "Skip rednoise removal (running-median whitening) of the Fourier spectrum. The running median rides up onto bright signals whose orbital smear is narrow (Pb >> Tobs), suppressing their S/N before resampling.", cmd);
       TCLAP::SwitchArg arg_wide_deredden("", "wide_deredden",
-          "Deredden with wider running-median windows above 2 Hz: 625, 3125 and 15625 Fourier bins from "
-          "2, 5 and 20 Hz instead of 125 bins. The narrow default windows add a few per cent of noise to the "
-          "baseline, which roughly doubles the number of noise candidates near the threshold, and they partly "
-          "remove binary pulsars whose power is smeared over hundreds of bins. Below 2 Hz the baseline is unchanged",
+          "Deredden with wider running-median windows: 625, 3125 and 15625 Fourier bins instead of 125, from "
+          "2, 5 and 20 Hz, or from ten window widths if that is higher (10.4, 52 and 260 Hz for a 600 s FFT; "
+          "the frequencies used are printed at the start and recorded in overview.xml). The narrow default "
+          "windows add a few per cent of noise to the baseline, which roughly doubles the number of noise "
+          "candidates near the threshold, and they partly remove binary pulsars whose power is smeared over "
+          "hundreds of bins. Below the first switch the baseline is unchanged",
           cmd);
       TCLAP::SwitchArg arg_exact_resampler("", "exact_resampler", "Run exact resampler using linear interpolation", cmd);
 

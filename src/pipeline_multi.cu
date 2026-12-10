@@ -673,6 +673,26 @@ int main(int argc, char **argv)
     std::cout << "Effective nsamples " << filobj.get_effective_nsamps() << " points" << std::endl;
 
 
+  // Where the wide dereddening windows start depends on the FFT length; say so once.
+  std::vector<std::pair<std::string, std::string>> derived_params;
+  if (args.wide_deredden) {
+    const float tobs = size * filobj.get_tsamp();   // as the workers compute the bin width
+    const float bin_width = 1.0 / tobs;
+    const auto sw = Dereddener::wide_switches(size/2+1, bin_width, args.boundary_25_freq);
+    std::ostringstream msg, windows, freqs;
+    msg << std::setprecision(7) << "Dereddening with wide running-median windows (--wide_deredden):";
+    freqs << std::setprecision(7);
+    for (size_t i = 0; i < sw.size(); i++) {
+      msg << (i ? "," : "") << " " << sw[i].first << " bins from " << sw[i].second << " Hz";
+      windows << (i ? "," : "") << sw[i].first;
+      freqs << (i ? "," : "") << sw[i].second;
+    }
+    if (sw.empty()) msg << " none fits in this FFT, so the default windows are used";
+    std::cout << msg.str() << std::endl;
+    derived_params.push_back(std::make_pair("wide_deredden_windows", windows.str()));
+    derived_params.push_back(std::make_pair("wide_deredden_from_freqs", freqs.str()));
+  }
+
   DMDistiller dm_still(args.freq_tol,true);
   HarmonicDistiller harm_still(args.freq_tol,args.max_harm,true,false);
   CandidateCollection dm_cands;
@@ -867,9 +887,9 @@ int main(int argc, char **argv)
   stats.add_misc_info();
   stats.add_header(filename);
   if (keplerian_tb) {
-    stats.add_search_parameters(args, &*keplerian_tb);
+    stats.add_search_parameters(args, &*keplerian_tb, derived_params);
   } else {
-    stats.add_search_parameters(args, nullptr);
+    stats.add_search_parameters(args, nullptr, derived_params);
   }
   stats.add_segment_parameters(filobj, args);
   stats.add_dm_list(full_dm_list);

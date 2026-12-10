@@ -7,6 +7,8 @@
 #include "utils/exceptions.hpp"
 #include <iostream>
 #include <algorithm>
+#include <utility>
+#include <vector>
 
 class Dereddener {
 private:
@@ -21,6 +23,10 @@ private:
   // Coarser medians for the wide windows, allocated on first use (see widen_baseline).
   static const int nwide = 3;
   float* median_wide[nwide];
+  static unsigned int wide_window(int i) {
+    const unsigned int bins[nwide] = {625, 3125, 15625};
+    return bins[i];
+  }
 
 public:
   Dereddener(unsigned int size)
@@ -76,27 +82,50 @@ public:
   // bin is divided by it, that scatter costs about 1% S/N and roughly doubles the number of
   // noise peaks above a 6-sigma threshold.  A binary pulsar whose power drifts over hundreds
   // of bins also lifts a 125-bin median under itself and is partly divided away before the
-  // acceleration search can recover it.  So from 2, 5 and 20 Hz upwards the baseline uses
-  // blocks of 625, 3125 and 15625 bins.  A block is never used below ten block widths, so
-  // that on short FFTs the baseline still follows the spectral colour.  Below the first
-  // switch the baseline is the default one.
+  // acceleration search can recover it.  So the baseline uses blocks of 625, 3125 and 15625
+  // bins from the bins wide_starts gives.  Below the first of them it is the default one.
   void widen_baseline(float bin_width, int start)
   {
-    const unsigned int block[nwide] = {625, 3125, 15625};
-    const float from_freq[nwide] = {2.0f, 5.0f, 20.0f};
+    const std::vector<long> pos = wide_starts(size, bin_width, start);
     const float* finer = median_125;
-    long pos = start;
-    for (int i = 0; i < nwide; i++) {
-      pos = std::max(pos, std::max((long) (from_freq[i]/bin_width), 10L * block[i]));
-      if (pos >= (long) size) break;
-      if (!median_wide[i]) Utils::device_malloc(&median_wide[i], size/block[i]);
-      median_scrunch5(finer, size/(block[i]/5), median_wide[i]);
-      linear_stretch(median_wide[i], size/block[i], intermediate, size);
-      Utils::d2dcpy(median+pos, intermediate+pos, size-pos);
+    for (int i = 0; i < nwide && pos[i] < (long) size; i++) {
+      const unsigned int block = wide_window(i);
+      if (!median_wide[i]) Utils::device_malloc(&median_wide[i], size/block);
+      median_scrunch5(finer, size/(block/5), median_wide[i]);
+      linear_stretch(median_wide[i], size/block, intermediate, size);
+      Utils::d2dcpy(median+pos[i], intermediate+pos[i], size-pos[i]);
       finer = median_wide[i];
     }
   }
-  
+
+  // First bin of each wide window size, for nbins bins of width bin_width whose 125-bin
+  // windows start at bin start: from 2, 5 and 20 Hz, but never below ten window widths, so
+  // that on a short FFT the baseline still follows the spectral colour (for a 600 s FFT the
+  // switches are at 10.4, 52 and 260 Hz).  nbins means the size is not used.
+  static std::vector<long> wide_starts(unsigned int nbins, float bin_width, long start)
+  {
+    const float from_freq[nwide] = {2.0f, 5.0f, 20.0f};
+    std::vector<long> pos(nwide);
+    long p = start;
+    for (int i = 0; i < nwide; i++) {
+      p = std::max(p, std::max((long) (from_freq[i]/bin_width), 10L * wide_window(i)));
+      pos[i] = std::min(p, (long) nbins);
+    }
+    return pos;
+  }
+
+  // The window sizes --wide_deredden uses and the frequency each starts at, computed as
+  // calculate_median does; sizes that do not fit below nbins are left out.
+  static std::vector<std::pair<unsigned int, double>> wide_switches(unsigned int nbins, float bin_width,
+                                                                    float boundary_25_freq)
+  {
+    const std::vector<long> pos = wide_starts(nbins, bin_width, (int) (boundary_25_freq/bin_width));
+    std::vector<std::pair<unsigned int, double>> out;
+    for (int i = 0; i < nwide && pos[i] < (long) nbins; i++)
+      out.push_back(std::make_pair(wide_window(i), pos[i] * (double) bin_width));
+    return out;
+  }
+
   void deredden(DeviceFourierSeries<cufftComplex>& spectrum){
     device_divide_c_by_f(spectrum.get_data(),median,spectrum.get_nbins(),MAX_BLOCKS,MAX_THREADS);
   }
