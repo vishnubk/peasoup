@@ -1,0 +1,11 @@
+{
+  "psr_global": {"injection_id": "@ID@", "global_seed": @SEED@, "DM_const": "historical", "DM_smear": "exact",
+                 "cDM": 52.1, "SNR_def": "pulsed", "create_parfile": "pulsarx"},
+  "pulsars": [
+    {"ID": {"replicate": 10, "prefix": "p"},
+     "P0": {"rng": "loguniform", "low": 0.002, "high": 2.0},
+     "DM": {"rng": "uniform", "low": 20, "high": 200},
+     "SNR": {"rng": "uniform", "low": 8, "high": 30},
+     "duty_cycle": {"rng": "loguniform", "low": 0.02, "high": 0.2}}
+  ]
+}
