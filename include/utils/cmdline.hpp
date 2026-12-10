@@ -122,7 +122,7 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       TCLAP::CmdLine cmd("Peasoup - a GPU pulsar search pipeline that performs Polynomial and Keplerian parameter searches", ' ', "2.0");
 
       TCLAP::ValueArg<std::string> arg_infilename("i", "inputfile",
-						  "File(s) to process: SIGPROC filterbank or PSRFITS search mode. Several files may follow -i; they are sorted by start time and joined (see --cont)",
+						  "Input file(s), SIGPROC filterbank or PSRFITS search mode; several are joined in start-time order (see --cont)",
                                                   true, "", "string", cmd);
 
       TCLAP::ValueArg<std::string> arg_outdir("o", "outdir",
@@ -130,11 +130,10 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
 					      false, get_utc_str(), "string",cmd);
 
       TCLAP::ValueArg<std::string> arg_killfilename("k", "killfile",
-						    "Channel mask file: one line per channel, 1 = keep, 0 = zap. Line 1 is the "
-						    "HIGHEST frequency channel for every input, as in digifil/filtool filterbanks; "
-						    "inputs stored low to high (MeerKAT PSRFITS, SIGPROC with foff > 0) are reversed "
-						    "on reading, so a mask in their own channel numbers must be reversed first (tac). "
-						    "peasoup prints the frequencies of lines 1 and N",
+						    "Channel mask: one line per channel, 1 = keep, 0 = zap. Line 1 is the HIGHEST "
+						    "frequency for every input (as in digifil filterbanks); MeerKAT PSRFITS store low "
+						    "to high, so reverse a mask made in their channel order (tac). peasoup prints the "
+						    "frequencies of lines 1 and N",
 						    false, "", "string",cmd);
 
       TCLAP::ValueArg<std::string> arg_zapfilename("z", "zapfile",
@@ -281,9 +280,12 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
         false, 1, "integer", cmd);
       TCLAP::SwitchArg arg_cont("", "cont",
         "Join input files even if they are not contiguous in time (as dspsr -cont / PulsarX --cont); -cont also accepted", cmd);
-      TCLAP::SwitchArg arg_noscales("", "noscales", "PSRFITS: do not apply DAT_SCL (PRESTO -noscales)", cmd);
-      TCLAP::SwitchArg arg_nooffsets("", "nooffsets", "PSRFITS: do not apply DAT_OFFS (PRESTO -nooffsets)", cmd);
-      TCLAP::SwitchArg arg_noweights("", "noweights", "PSRFITS: do not apply DAT_WTS (PRESTO -noweights)", cmd);
+      TCLAP::SwitchArg arg_noscales("", "noscales", "PSRFITS: do not apply DAT_SCL (PRESTO -noscales). Rescaling removes a constant per-channel scale, so this matters "
+        "only when scales change between subints or differ between the polarisations summed", cmd);
+      TCLAP::SwitchArg arg_nooffsets("", "nooffsets", "PSRFITS: do not apply DAT_OFFS (PRESTO -nooffsets). Rescaling removes a constant per-channel offset, so this "
+        "matters only when offsets change between subints", cmd);
+      TCLAP::SwitchArg arg_noweights("", "noweights", "PSRFITS: do not apply DAT_WTS (PRESTO -noweights). Rescaling removes a constant per-channel weight, so only "
+        "zero weights (flagged channels) and weights that change between subints make a difference", cmd);
       TCLAP::ValueArg<double> arg_rescale_interval("", "rescale_interval",
         "When converting to 8 bits (PSRFITS, 32-bit, --requantise): re-measure each channel's mean/sigma every this "
         "many seconds (digifil uses 10). 0 = measure once over the first 10 s and hold it",
