@@ -260,7 +260,8 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
           "or coherent (sum of complex amplitudes with their phases, after Ransom 2026). The coherent harmonic sum "
           "searches --min_freq to --max_freq with its own --coherent_sum_* options (-m, -n, --min_sigma, --rank_by_sigma, "
           "--sigma_trials and --single_precision_harmonic_sums belong to the incoherent harmonic sum and are refused), "
-          "and writes its detections to overview.xml with snr and sigma set to the coherent statistic. Each spectrum's detections are sifted as CoherentSearch.jl does: "
+          "and writes its detections to overview.xml with snr and sigma both set to the coherent statistic (sigma is then "
+          "not a calibrated significance, and is not comparable with the sigma of an incoherent search). Each spectrum's detections are sifted as CoherentSearch.jl does: "
           "duplicates, then harmonics, then periodic combs (detections whose power sits in a few high harmonics, "
           "such as a subharmonic of a bright pulsar)",
           false, "incoherent", &harmonic_sum_constraint, cmd);

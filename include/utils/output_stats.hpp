@@ -243,6 +243,10 @@ public:
     cs.append(XML::Element("min_freq", info.min_freq));
     cs.append(XML::Element("max_freq", info.band_max));
     cs.append(XML::Element("max_fundamental", info.fund_max));
+    // Downstream tools read snr or sigma; say what both hold in this mode.
+    cs.append(XML::Element("candidate_statistic",
+        "snr and sigma are both the coherent statistic (boxcar S/N of the coherently summed profile); "
+        "sigma is not a calibrated significance"));
     std::stringstream ks;
     for (size_t i = 0; i < info.decimations.size(); i++) ks << (i ? "," : "") << info.decimations[i];
     cs.append(XML::Element("decimations", ks.str()));
