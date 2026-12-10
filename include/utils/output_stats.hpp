@@ -125,13 +125,6 @@ public:
     search_options.append(XML::Element("rescore_nharms",args.rescore_nharms));
     search_options.append(XML::Element("rank_by_rescore",args.rank_by_rescore));
     search_options.append(XML::Element("rescore_min_snr",args.rescore_min_snr));
-    search_options.append(XML::Element("harmonic_sum",args.harmonic_sum));
-    if (args.coherent_harmonic_sum) {
-      search_options.append(XML::Element("coherent_sum_nharms",args.coherent_sum_nharms));
-      search_options.append(XML::Element("coherent_sum_min_snr",args.coherent_sum_min_snr));
-      search_options.append(XML::Element("coherent_sum_maxdecim",args.coherent_sum_maxdecim));
-      search_options.append(XML::Element("coherent_sum_dump_fft",args.coherent_sum_dump_fft));
-    }
     search_options.append(XML::Element("min_freq",args.min_freq));
     search_options.append(XML::Element("max_freq",args.max_freq));
     search_options.append(XML::Element("max_harm",args.max_harm));
@@ -139,6 +132,13 @@ public:
     search_options.append(XML::Element("verbose",args.verbose));
     search_options.append(XML::Element("progress_bar",args.progress_bar));
     search_options.append(XML::Element("template_bank_file", args.keplerian_tb_file));
+    search_options.append(XML::Element("harmonic_sum",args.harmonic_sum));
+    if (args.coherent_harmonic_sum) {
+      search_options.append(XML::Element("coherent_sum_nharms",args.coherent_sum_nharms));
+      search_options.append(XML::Element("coherent_sum_min_snr",args.coherent_sum_min_snr));
+      search_options.append(XML::Element("coherent_sum_maxdecim",args.coherent_sum_maxdecim));
+      search_options.append(XML::Element("coherent_sum_dump_fft",args.coherent_sum_dump_fft));
+    }
     
     if (tb_reader != nullptr) {
       for (auto const& kv : tb_reader->get_metadata()) {
