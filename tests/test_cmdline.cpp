@@ -30,6 +30,28 @@ static int parse_status(std::vector<std::string> words) {
   return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
+// As parse_status, but returns what the parse wrote to stderr.
+static std::string parse_stderr(std::vector<std::string> words) {
+  int fd[2];
+  if (pipe(fd) != 0) return "pipe failed";
+  pid_t pid = fork();
+  if (pid == 0) {
+    close(fd[0]);
+    dup2(fd[1], 2);
+    CmdLineOptions a;
+    bool ok = parse(a, words);
+    _exit(ok ? 0 : 3);
+  }
+  close(fd[1]);
+  std::string out;
+  char buf[512];
+  for (ssize_t n; (n = read(fd[0], buf, sizeof buf)) > 0;) out.append(buf, (size_t)n);
+  close(fd[0]);
+  int status = 0;
+  waitpid(pid, &status, 0);
+  return out;
+}
+
 int main() {
   {  // single file: defaults
     CmdLineOptions a;
@@ -94,6 +116,9 @@ int main() {
   CHECK_EQ(parse_status({"-i", "a.sf", "-downsamp", "0"}), 3);  // a factor of 0 is meaningless
   CHECK_EQ(parse_status({"-i", "a.sf", "--downsamp", "-1"}), 3);  // not wrapped to 4294967295
   CHECK_EQ(parse_status({"-i", "a.sf", "-downsamp", "-3"}), 3);
+  CHECK_EQ(parse_status({"-i", "a.sf", "--downsamp", "5000000000"}), 3);
+  CHECK(parse_stderr({"-i", "a.sf", "--downsamp", "5000000000"}).find("at most 4294967295") != std::string::npos);
+  CHECK(parse_stderr({"-i", "a.sf", "--downsamp", "0"}).find("1 or more") != std::string::npos);
   CHECK_EQ(parse_status({"-i", "a.sf", "--rescale_interval", "-1"}), 3);
   // normalise_presto_style_args maps exactly the five PRESTO flags and leaves everything else alone
   {

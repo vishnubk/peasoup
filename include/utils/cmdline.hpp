@@ -307,8 +307,12 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
           std::cerr << "Error: unknown option " << extra << " (see --help)" << std::endl;
           return false;
         }
-      if (arg_downsamp.getValue() < 1 || arg_downsamp.getValue() > 4294967295LL) {
+      if (arg_downsamp.getValue() < 1) {
         std::cerr << "Error: --downsamp must be a whole number of 1 or more" << std::endl;
+        return false;
+      }
+      if (arg_downsamp.getValue() > 4294967295LL) {
+        std::cerr << "Error: --downsamp " << arg_downsamp.getValue() << " is too large (at most 4294967295)" << std::endl;
         return false;
       }
       if (arg_rescale_interval.getValue() < 0) {
