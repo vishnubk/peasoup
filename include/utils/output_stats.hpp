@@ -173,10 +173,14 @@ public:
     extra_search_params.push_back(files);
     extra_search_params.push_back(XML::Element("downsamp", args.downsamp));
     extra_search_params.push_back(XML::Element("cont", args.cont));
-    extra_search_params.push_back(XML::Element("scales", !args.noscales));
-    extra_search_params.push_back(XML::Element("offsets", !args.nooffsets));
-    extra_search_params.push_back(XML::Element("weights", !args.noweights));
-    extra_search_params.push_back(XML::Element("rescale_interval", args.rescale_interval));
+    extra_search_params.push_back(XML::Element("requantise", args.requantise));
+    if (f.input_format() == InputFormat::Psrfits) {  // DAT_SCL, DAT_OFFS, DAT_WTS exist only in PSRFITS
+      extra_search_params.push_back(XML::Element("scales", !args.noscales));
+      extra_search_params.push_back(XML::Element("offsets", !args.nooffsets));
+      extra_search_params.push_back(XML::Element("weights", !args.noweights));
+    }
+    if (f.float_path())  // only data rescaled to 8 bits have a rescale interval
+      extra_search_params.push_back(XML::Element("rescale_interval", args.rescale_interval));
   }
 
   void add_misc_info(void){

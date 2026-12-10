@@ -37,8 +37,8 @@ int main() {
     CHECK(by_name.to_string() == by_header.to_string());
     CHECK(block(by_name.to_string(), "header_parameters").find("<nbits>8</nbits>") != std::string::npos);
   }
-  const std::vector<std::string> order = {"input_format", "input_files", "downsamp", "cont", "scales",
-                                          "offsets", "weights", "rescale_interval"};
+  const std::vector<std::string> order = {"input_format", "input_files", "downsamp", "cont", "requantise",
+                                          "scales", "offsets", "weights", "rescale_interval"};
   {  // new path: input elements appended at the end of search_parameters
     const std::string d = fixture("pf_split/");
     CmdLineOptions args = parsed({"-i", d + "p2.sf", d + "p1.sf", "-noweights"});
@@ -67,6 +67,34 @@ int main() {
     CHECK(sp.find("<input_format>PSRFITS</input_format>") != std::string::npos);
     CHECK(sp.find("<weights>0</weights>") != std::string::npos);
     CHECK(sp.find("<scales>1</scales>") != std::string::npos);
+    CHECK(sp.find("<requantise>0</requantise>") != std::string::npos);
+  }
+  // SIGPROC on the new path: no PSRFITS-only switches; the rescale interval only when the data are rescaled
+  auto sigproc_sp = [](const std::vector<std::string>& words, bool requantise) {
+    const std::string d = fixture("split_8bit/");
+    std::vector<std::string> w = {"-i", d + "p1.fil", d + "p2.fil"};
+    w.insert(w.end(), words.begin(), words.end());
+    CmdLineOptions args = parsed(w);
+    MultiFileOptions mo;
+    mo.requantise = requantise;
+    MultiFileFilterbank mf(args.infilenames, mo, 0, 0);
+    OutputFileWriter out;
+    out.add_input_parameters(mf, args);
+    out.add_search_parameters(args, nullptr);
+    return block(out.to_string(), "search_parameters");
+  };
+  {
+    const std::string sp = sigproc_sp({}, false);
+    CHECK(sp.find("<input_format>SIGPROC</input_format>") != std::string::npos);
+    CHECK(sp.find("<requantise>0</requantise>") != std::string::npos);
+    for (const char* tag : {"<scales>", "<offsets>", "<weights>", "<rescale_interval>"})
+      CHECK(sp.find(tag) == std::string::npos);
+  }
+  {
+    const std::string sp = sigproc_sp({"--requantise", "--rescale_interval", "10"}, true);
+    CHECK(sp.find("<requantise>1</requantise>") != std::string::npos);
+    CHECK(sp.find("<rescale_interval>10</rescale_interval>") != std::string::npos);
+    CHECK(sp.find("<scales>") == std::string::npos);
   }
   {  // stock reader: no new elements
     CmdLineOptions args = parsed({"-i", fixture("sig_8bit.fil")});

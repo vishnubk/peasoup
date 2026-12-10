@@ -162,8 +162,9 @@ The existing options are unchanged. One new labelled block holds:
   - nsamples ← the joined, downsampled count;
   - rawdatafile ← the first file.
 - New elements are written **only on the new path**, appended under `search_parameters`:
-  - `input_files` (one entry per file, in joined order), `downsamp`, `cont`, `scales`, `offsets`, `weights`,
-    `rescale_interval`, `input_format`.
+  - `input_format`, `input_files` (one entry per file, in joined order), `downsamp`, `cont`, `requantise`;
+  - `scales`, `offsets`, `weights` only for PSRFITS input (the columns exist only there);
+  - `rescale_interval` only when the data are rescaled to 8 bits (PSRFITS, 32-bit, reversed SIGPROC, `--requantise`).
 
 ### 4.4 Coexisting with `feat/coherent-search` (`fable_peasoup`, Hercules)
 
