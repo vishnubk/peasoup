@@ -225,6 +225,17 @@ int main() {
     CHECK_THROWS(join(50, 200), "--downsamp 200 is more than the 150 samples");
     CHECK_EQ(join(50, 2), 75u);
   }
+  {  // a word after -i that is not a file: named, with the reason it was taken as an input file
+    const std::string a = fixture("sig_8bit.fil");
+    CHECK_EQ(missing_input_message({a}), std::string());
+    CHECK_EQ(missing_input_message({a, a}), std::string());
+    const std::string one = missing_input_message({"nofile.fil"});
+    CHECK(one.find("nofile.fil does not exist or cannot be read") != std::string::npos);
+    CHECK(one.find("every word after -i") == std::string::npos);  // a single file: just say it is missing
+    const std::string two = missing_input_message({a, "8"});
+    CHECK(two.find("8 does not exist or cannot be read") != std::string::npos);
+    CHECK(two.find("every word after -i that is not an option is read as an input file") != std::string::npos);
+  }
   {  // samples left over at the end by --downsamp are counted, so peasoup can say how many it drops
     auto dropped = [](unsigned downsamp) {
       std::vector<std::unique_ptr<InputSource>> s;

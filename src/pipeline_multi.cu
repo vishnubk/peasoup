@@ -659,6 +659,8 @@ try {
   MultiFileFilterbank* multi = nullptr;
   SigprocHeader header;
   try {
+    const std::string missing = missing_input_message(args.infilenames);
+    if (!missing.empty()) throw std::runtime_error(missing);
     const InputFormat format = sniff_format(filename);
     SigprocHeader peek;
     if (format == InputFormat::Sigproc) {

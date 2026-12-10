@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -72,6 +73,20 @@ inline std::string inapplicable_input_option(const MultiFileOptions& o, size_t n
 // What peasoup prints when -k is given: which killfile line is which frequency, and, if any input stored its channels
 // low to high (MeerKAT PSRFITS, SIGPROC with foff > 0), that a killfile in that file's own channel numbers must be
 // reversed first.
+// "" when every input path can be opened; otherwise names the first that cannot. With several paths, also says why a
+// stray word ended up in the list: TCLAP gives every word after -i that is not an option to the input list.
+inline std::string missing_input_message(const std::vector<std::string>& paths) {
+  for (const auto& p : paths) {
+    if (std::ifstream(p, std::ios::binary)) continue;
+    std::string msg = "input file " + p + " does not exist or cannot be read";
+    if (paths.size() > 1)
+      msg += " (every word after -i that is not an option is read as an input file: is " + p + " a stray word, "
+             "e.g. a value given to an option that takes none?)";
+    return msg;
+  }
+  return std::string();
+}
+
 inline std::string killfile_order_note(double fch1, double foff, unsigned nchans,
                                        const std::vector<std::string>& reversed_paths) {
   std::ostringstream s;
