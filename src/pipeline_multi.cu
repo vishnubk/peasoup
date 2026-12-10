@@ -616,7 +616,7 @@ bool getFileContent(std::string fileName, std::vector<float> & vecOfDMs)
 
 
 int main(int argc, char **argv)
-{
+try {
   std::map<std::string,Stopwatch> timers;
   timers["reading"]      = Stopwatch();
   timers["dedispersion"] = Stopwatch();
@@ -965,4 +965,9 @@ int main(int argc, char **argv)
   std::cout << "all done" << std::endl;
 
   return 0;
+} catch (const std::exception& e) {
+  // Anything thrown once the search is under way (e.g. a read error during dedispersion) ends the run with a
+  // message and exit status 1, rather than an abort and a core dump.
+  std::cerr << "Error: " << e.what() << std::endl;
+  return 1;
 }
