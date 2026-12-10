@@ -60,6 +60,10 @@ within 1.5).
 | 2021-11-07 UHF | 1024 ch, AABBCRCI, 9.41 us | 10.02 / 9.62 | 1.04 | 23/30 | 52.1 from CHAN_DM |
 | 2021-01-15 L-band | 4096 ch, INTEN, 9.57 us | not detected by either | - | 21/30 | 52.1 from CHAN_DM |
 
+The two sides differ in rescaling as well as in reader (constant statistics vs digifil's 10 s re-measurement), and
+that alone can move S/N by a few per cent, so these ratios are not a like-for-like test of the reader. The 32-bit run
+below and the rescaling comparison (Task 8, both modes on the same input) separate the two.
+
 32-bit input (`digifil -scloffs -b -32 -I 0 -t 4` of the 2021-11-07 files, read by peasoup's float path): A S/N 10.04,
 ratio 1.04 to digifil 8-bit and 1.00 to the PSRFITS run; overlap with the PSRFITS run 29/30.
 
@@ -78,7 +82,34 @@ frequency, 1087.469 MHz; line 1024 is the lowest, 544.000 MHz`.
 
 A reversed channel order would make the crossed pairs agree instead.
 
-## 6. Known issues found
+## 6. SIGPROC files stored low to high (`jobs/ascending_band_data.sbatch` + `jobs/ascending_band_test.sbatch`, job 22633602, build d2f9158)
+
+dedisp always treats channel 0 as the highest frequency (it sets `df = -|df|`), so stock peasoup dedisperses a SIGPROC
+file with `foff > 0` the wrong way. The new reader reverses such files on reading. Test: 10 s of J0437-4715 (PTUSE,
+512 ch, DM 2.64) as a digifil 8-bit file (high to low) and the same file with its channels reversed and `foff > 0`
+(`tests/split_sigproc.py flip`); DM 0-10.
+
+| Run | J0437 S/N | DM |
+|---|---|---|
+| stock peasoup, high to low (reference) | 246.64 | 2.506 |
+| stock peasoup, low to high | 181.75 | 0.515 |
+| new peasoup, low to high | 247.72 | 2.506 |
+| new peasoup, high to low (stock path) | 246.64 | 2.506, all 160 candidates identical to the reference |
+
+For the PR: *Stock peasoup searched SIGPROC files stored low to high in frequency with the dispersion sweep reversed
+(J0437-4715 found at DM 0.5 instead of 2.5, S/N 182 instead of 247); peasoup now reverses those files on reading and
+matches the high-to-low file.* Stock peasoup did not stop or warn on this file (exit 0).
+
+The reversed file goes through the float path (rescaled to 8 bits), not the raw-byte path, hence the 0.4% S/N
+difference from the reference. Reversing packed 1/2/4-bit samples byte for byte was not worth the extra code.
+
+## 7. Known issues found
+
+- `segment_pepoch` on the new reader is computed with the double-precision `tsamp` of the file(s); the stock reader
+  uses the header's `float` tsamp. fable_peasoup's review measured a ~17 us difference; a float tsamp is accurate to
+  ~6e-8, so this grows to tens of us at the middle of a 10-30 min segment (the new value is the more accurate one). Candidate periods and S/N do not depend on it.
+- The XML `header_parameters` describe the joined input: `rawdatafile` (and the run's `infilename`) is the first file
+  in joined order only; all files are listed in `search_parameters/input_files`.
 
 - The stock reader (`read_header`) computes `nsamples = (bytes / nchans) * 8 / nbits`, which drops up to 8/nbits - 1
   samples from 1/2/4-bit files whose sample count is not a multiple of that. The multi-file reader counts exactly, so
@@ -88,5 +119,6 @@ A reversed channel order would make the crossed pairs agree instead.
   (clamped to the same 58,542,592 samples and segment), but differ in 6 of ~9350 candidates and in S/N at the 1e-3
   level (e.g. 67.30 vs 67.39). Every comparison above is between runs in the same job on the same GPU, and those are
   bit-identical. Whether the difference comes from the node or from `--nsamples` was not examined.
-- An unknown option (e.g. `-scloffs`) is rejected, but `main()`'s existing parse-failure path throws and aborts (core
-  dump) instead of exiting 1. `feat/coherent-search` adds a clean exit on option errors.
+- An unknown option (e.g. `-scloffs`) was rejected with an abort (core dump) instead of exit 1; fixed in 2812b6b with
+  the same change as `feat/coherent-search`. Errors raised later in the run (e.g. a read error during dedispersion)
+  also exit 1 with "Error: ..." since ea977ca.
