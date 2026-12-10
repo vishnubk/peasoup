@@ -374,24 +374,28 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       rescore_opts.push_back(&arg_rescore_min_snr);
       rescore_opts.push_back(&arg_rank_by_rescore);
       // Options of the incoherent harmonic sum and its peak finder, which the coherent harmonic
-      // sum does not use, with what to use instead.
-      std::vector<std::pair<TCLAP::Arg*, std::string>> incoherent_opts;
-      incoherent_opts.push_back(std::make_pair(&arg_min_snr, "use --" + arg_coherent_sum_min_snr.getName()));
-      incoherent_opts.push_back(std::make_pair(&arg_nharmonics, "use --" + arg_coherent_sum_nharms.getName()));
-      incoherent_opts.push_back(std::make_pair(&arg_min_sigma, "the coherent statistic has no calibrated sigma"));
-      incoherent_opts.push_back(std::make_pair(&arg_rank_by_sigma, "the coherent statistic has no calibrated sigma"));
-      incoherent_opts.push_back(std::make_pair(&arg_sigma_trials, "the coherent statistic has no calibrated sigma"));
-      incoherent_opts.push_back(std::make_pair(&arg_single_precision_harmonic_sums, "it has no effect there"));
+      // sum does not use: the option to use instead, if there is one, and why not, if that helps.
+      struct IncoherentOpt { TCLAP::Arg* arg; std::string use, why; };
+      const std::string no_sigma = "the coherent statistic has no calibrated sigma";
+      const std::vector<IncoherentOpt> incoherent_opts = {
+        {&arg_min_snr, "--" + arg_coherent_sum_min_snr.getName(), ""},
+        {&arg_nharmonics, "--" + arg_coherent_sum_nharms.getName(), ""},
+        {&arg_min_sigma, "", no_sigma},
+        {&arg_rank_by_sigma, "", no_sigma},
+        {&arg_sigma_trials, "", no_sigma},
+        {&arg_single_precision_harmonic_sums, "", ""}};
       auto flag_name = [](TCLAP::Arg* a) {
         return (a->getFlag().empty() ? "" : "-" + a->getFlag() + "/") + "--" + a->getName();
       };
       std::string conflict;
       if (args.coherent_harmonic_sum) {
-        for (size_t i = 0; conflict.empty() && i < incoherent_opts.size(); i++)
-          if (incoherent_opts[i].first->isSet())
-            conflict = flag_name(incoherent_opts[i].first) + " applies to the incoherent harmonic sum, not to "
-                       + hs_flag + "; " + incoherent_opts[i].second + " or remove "
-                       + flag_name(incoherent_opts[i].first);
+        for (size_t i = 0; conflict.empty() && i < incoherent_opts.size(); i++) {
+          const IncoherentOpt& o = incoherent_opts[i];
+          if (o.arg->isSet())
+            conflict = flag_name(o.arg) + " applies to the incoherent harmonic sum, not to " + hs_flag
+                       + (o.why.empty() ? "" : " (" + o.why + ")") + "; "
+                       + (o.use.empty() ? "" : "use " + o.use + " or ") + "remove " + flag_name(o.arg);
+        }
         if (conflict.empty() && arg_rescore_coherent.isSet())
           conflict = rc_flag + " re-scores the detections of the incoherent harmonic sum and cannot be used with "
                      + hs_flag + "; remove " + rc_flag;
