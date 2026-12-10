@@ -235,6 +235,12 @@ int main() {
     const std::string two = missing_input_message({a, "8"});
     CHECK(two.find("8 does not exist or cannot be read") != std::string::npos);
     CHECK(two.find("every word after -i that is not an option is read as an input file") != std::string::npos);
+    // a missing file that looks like a path (a '/' or an extension) is just missing: no stray-word hint
+    const std::string path = missing_input_message({a, "/no/such/dir/b.sf"});
+    CHECK(path.find("/no/such/dir/b.sf does not exist or cannot be read") != std::string::npos);
+    CHECK(path.find("every word after -i") == std::string::npos);
+    CHECK(missing_input_message({a, "b.fil"}).find("every word after -i") == std::string::npos);
+    CHECK(missing_input_message({a, "0.5"}).find("every word after -i") != std::string::npos);  // a number, not a file
   }
   {  // data too short to dedisperse: a message instead of an unsigned underflow deep in dedisp
     CHECK_EQ(too_short_for_dedispersion(1000, 999, 64e-6, 100), std::string());

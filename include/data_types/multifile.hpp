@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cctype>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -79,7 +80,10 @@ inline std::string missing_input_message(const std::vector<std::string>& paths) 
   for (const auto& p : paths) {
     if (std::ifstream(p, std::ios::binary)) continue;
     std::string msg = "input file " + p + " does not exist or cannot be read";
-    if (paths.size() > 1)
+    const size_t dot = p.rfind('.');
+    const bool looks_like_a_path = p.find('/') != std::string::npos ||  // a directory, or an extension with a letter
+        (dot != std::string::npos && std::any_of(p.begin() + dot, p.end(), [](char c) { return std::isalpha((unsigned char)c); }));
+    if (paths.size() > 1 && !looks_like_a_path)
       msg += " (every word after -i that is not an option is read as an input file: is " + p + " a stray word, "
              "e.g. a value given to an option that takes none?)";
     return msg;
