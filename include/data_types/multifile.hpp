@@ -100,6 +100,10 @@ class MultiFileFilterbank : public Filterbank {
       : opts_(opts) {
     if (sources.empty()) throw std::runtime_error("no input files given");
     if (opts_.downsamp < 1) throw std::runtime_error("--downsamp must be at least 1");
+    for (auto& s : sources)
+      if (s->info().nsamples == 0)
+        throw std::runtime_error(s->info().path +
+                                 " holds no data samples (header only, or truncated): remove it from the input list");
     for (size_t k = 1; k < sources.size(); ++k)
       if (sources[k]->info().format != sources[0]->info().format)
         throw std::runtime_error("all inputs must be the same format: " + sources[0]->info().path + " is " +
@@ -125,7 +129,9 @@ class MultiFileFilterbank : public Filterbank {
     in_total_ = offsets_.back();
     const uint64_t N = opts_.downsamp;
     out_total_ = in_total_ / N;
-    if (out_total_ == 0) throw std::runtime_error("the input files hold fewer samples than --downsamp");
+    if (out_total_ == 0)
+      throw std::runtime_error("--downsamp " + std::to_string(N) + " is more than the " + std::to_string(in_total_) +
+                               " samples in the input");
     if (out_total_ > (uint64_t)INT_MAX)
       throw std::runtime_error("the joined input has " + std::to_string(out_total_) + " samples" +
                                (N > 1 ? " after downsampling by " + std::to_string(N) : std::string()) +

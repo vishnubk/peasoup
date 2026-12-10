@@ -211,6 +211,20 @@ int main() {
     CHECK_THROWS(two(1), "--downsamp");
     CHECK_EQ(two(2), 1200000000u);
   }
+  {  // a header-only file in a join is named; --downsamp larger than the whole input says so
+    auto join = [](uint64_t n2, unsigned downsamp) {
+      std::vector<std::unique_ptr<InputSource>> s;
+      s.emplace_back(new StubSource(100, 60000.0));
+      s.emplace_back(new StubSource(n2, 60000.0 + 100 * TSAMP / 86400.0));
+      MultiFileOptions o;
+      o.downsamp = downsamp;
+      return MultiFileFilterbank(std::move(s), o, 0, 0).get_total_nsamps();
+    };
+    CHECK_THROWS(join(0, 1), "holds no data samples");
+    CHECK_THROWS(join(0, 1), "stub60000000000");  // which file: the empty one, by path
+    CHECK_THROWS(join(50, 200), "--downsamp 200 is more than the 150 samples");
+    CHECK_EQ(join(50, 2), 75u);
+  }
   {  // killfile channel order: always counted from the highest frequency; inputs reversed on reading are named
     auto has = [](const std::string& s, const char* t) { return s.find(t) != std::string::npos; };
     MultiFileOptions plain;
