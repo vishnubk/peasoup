@@ -274,7 +274,7 @@ void run_coherent_harmonic_sum(DeviceFourierSeries<cufftComplex>& d_fseries,
     }
     const std::vector<CoherentSumHit> sifted = cohsum->sift(cohsum_raw);
     const std::vector<CoherentSumHit> kept = cohsum->remove_periodic(d_fseries.get_data(), sifted);
-    cohsum_info.mean_powers.push_back(cohsum->last_mean_power());
+    cohsum_info.add_mean_power(cohsum->last_mean_power());
     if (args.verbose)
         std::cout << "Coherent harmonic sum: mean power " << cohsum->last_mean_power() << ", "
                   << cohsum_raw.size() << " raw, " << sifted.size() << " sifted and " << kept.size()
@@ -1017,21 +1017,7 @@ int main(int argc, char **argv)
     for (int ii=0; ii<nthreads; ii++){
       pthread_join(threads[ii],NULL);
       dm_cands.append(workers[ii]->dm_trial_cands.cands);
-      if (args.coherent_harmonic_sum) {
-        const CoherentSumRunInfo& wi = workers[ii]->cohsum_info;
-        CoherentSumRunInfo sum = cohsum_info;
-        sum.mean_powers.insert(sum.mean_powers.end(), wi.mean_powers.begin(), wi.mean_powers.end());
-        sum.spectra_skipped += wi.spectra_skipped;
-        sum.spectra_with_empty_bins += wi.spectra_with_empty_bins;
-        sum.spectra_truncated += wi.spectra_truncated;
-        sum.spectra_not_noise_like += wi.spectra_not_noise_like;
-        cohsum_info = wi;
-        cohsum_info.mean_powers.swap(sum.mean_powers);
-        cohsum_info.spectra_skipped = sum.spectra_skipped;
-        cohsum_info.spectra_with_empty_bins = sum.spectra_with_empty_bins;
-        cohsum_info.spectra_truncated = sum.spectra_truncated;
-        cohsum_info.spectra_not_noise_like = sum.spectra_not_noise_like;
-      }
+      if (args.coherent_harmonic_sum) cohsum_info.merge(workers[ii]->cohsum_info);
       delete workers[ii];
     }
     if (progPtr) progPtr->finish(); 

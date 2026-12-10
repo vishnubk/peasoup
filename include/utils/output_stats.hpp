@@ -253,17 +253,15 @@ public:
     cs.append(XML::Element("trials_per_spectrum", (long long) info.trials_per_spectrum));
     cs.append(XML::Element("blocksize", info.blocksize));
     cs.append(XML::Element("workspace_mib", (double) info.workspace_bytes / 1048576.0));
-    std::vector<double> mp = info.mean_powers;
-    std::sort(mp.begin(), mp.end());
-    cs.append(XML::Element("nspectra", (long long) mp.size()));
+    cs.append(XML::Element("nspectra", (long long) info.nspectra));
     cs.append(XML::Element("spectra_skipped", (long long) info.spectra_skipped));
     cs.append(XML::Element("spectra_with_empty_bins", (long long) info.spectra_with_empty_bins));
     cs.append(XML::Element("spectra_truncated", (long long) info.spectra_truncated));
     cs.append(XML::Element("spectra_not_noise_like", (long long) info.spectra_not_noise_like));
-    if (!mp.empty()) {
-      cs.append(XML::Element("mean_power_min", mp.front()));
-      cs.append(XML::Element("mean_power_median", mp[mp.size() / 2]));
-      cs.append(XML::Element("mean_power_max", mp.back()));
+    if (info.nspectra > 0) {
+      cs.append(XML::Element("mean_power_min", info.mean_power_min));
+      cs.append(XML::Element("mean_power_average", info.mean_power_sum / info.nspectra));
+      cs.append(XML::Element("mean_power_max", info.mean_power_max));
     }
     root.append(cs);
   }

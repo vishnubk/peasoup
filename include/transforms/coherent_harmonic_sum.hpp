@@ -11,6 +11,7 @@
 // Keplerian trial.  It is independent of the incoherent harmonic sum and of the coherent
 // re-scorer (CoherentRescorer), neither of which it touches.
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -93,11 +94,39 @@ struct CoherentSumRunInfo {
   long blocksize = 0;
   int64_t trials_per_spectrum = 0;
   size_t workspace_bytes = 0;
-  std::vector<double> mean_powers;                   // one per searched spectrum
   long spectra_skipped = 0;          // could not be normalised (mostly empty, or not finite)
   long spectra_with_empty_bins = 0;  // normalised without their empty bins
   long spectra_truncated = 0;        // detections limited to the strongest max_raw_hits
   long spectra_not_noise_like = 0;   // searched, but the power distribution did not fit noise
+  // The mean power each searched spectrum was normalised by, summarised as it is measured:
+  // a run can search 1e8 spectra.
+  long nspectra = 0;
+  double mean_power_min = 0, mean_power_max = 0, mean_power_sum = 0;
+
+  void add_mean_power(double p) {
+    mean_power_min = nspectra ? std::min(mean_power_min, p) : p;
+    mean_power_max = nspectra ? std::max(mean_power_max, p) : p;
+    mean_power_sum += p;
+    nspectra++;
+  }
+  // Add another worker's counts and summary.  The settings are the same for every worker.
+  void merge(const CoherentSumRunInfo& o) {
+    if (!o.decimations.empty()) {
+      min_freq = o.min_freq; band_max = o.band_max; fund_max = o.fund_max;
+      decimations = o.decimations; blocksize = o.blocksize;
+      trials_per_spectrum = o.trials_per_spectrum; workspace_bytes = o.workspace_bytes;
+    }
+    spectra_skipped += o.spectra_skipped;
+    spectra_with_empty_bins += o.spectra_with_empty_bins;
+    spectra_truncated += o.spectra_truncated;
+    spectra_not_noise_like += o.spectra_not_noise_like;
+    if (o.nspectra) {
+      mean_power_min = nspectra ? std::min(mean_power_min, o.mean_power_min) : o.mean_power_min;
+      mean_power_max = nspectra ? std::max(mean_power_max, o.mean_power_max) : o.mean_power_max;
+      mean_power_sum += o.mean_power_sum;
+      nspectra += o.nspectra;
+    }
+  }
 };
 
 class CoherentHarmonicSum;
