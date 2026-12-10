@@ -103,7 +103,19 @@ matches the high-to-low file.* Stock peasoup did not stop or warn on this file (
 The reversed file goes through the float path (rescaled to 8 bits), not the raw-byte path, hence the 0.4% S/N
 difference from the reference. Reversing packed 1/2/4-bit samples byte for byte was not worth the extra code.
 
-## 7. Known issues found
+## 7. Error handling after review (`jobs/fixpass_checks.sbatch`, job 22642774, build d87ed98 vs e522353)
+
+| Input | Before (e522353) | Now (d87ed98) |
+|---|---|---|
+| error during the run (`--ram_limit_gb 1e-9`) | abort, exit 134 | exit 1, "Error: Insufficient RAM specified to allow for dedispersion" |
+| PTUSE file cut to its first 1 GB | abort, exit 134 | exit 1, "truncated: the header says 207 rows (7.97997 s) ... it holds only 59 complete rows (2.27448 s)" |
+| `--downsamp -1` | wrapped to 4294967295 | exit 1, "--downsamp must be a whole number of 1 or more" |
+| stray word after `-i` (`-i j0437.fil 8`) | - | exit 1, names `8` and says every word after -i is read as an input file |
+| header-only file in a join | - | exit 1, names the file |
+| `--downsamp 7` on 1044480 samples | - | prints "leaves out the last 3 input sample(s)"; J0437 found (S/N 156.5, DM 2.53) |
+| J0437 file, stock path | 160 candidates | identical |
+
+## 8. Known issues found
 
 - `segment_pepoch` on the new reader is computed with the double-precision `tsamp` of the file(s); the stock reader
   uses the header's `float` tsamp. fable_peasoup's review measured a ~17 us difference; a float tsamp is accurate to
