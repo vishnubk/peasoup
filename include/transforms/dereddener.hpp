@@ -84,6 +84,10 @@ public:
   // of bins also lifts a 125-bin median under itself and is partly divided away before the
   // acceleration search can recover it.  So the baseline uses blocks of 625, 3125 and 15625
   // bins from the bins wide_starts gives.  Below the first of them it is the default one.
+  // Each block's median is placed at the block's centre.  (linear_stretch, which the default
+  // windows use, places it at the block's start, so the baseline at a bin is the level half a
+  // block above it: 7812 bins for a 15625-bin block, about 1 Hz at 2^26, which on a spectrum
+  // whose amplitude falls as 1/f puts the baseline 4.6% low just above 20 Hz.)
   void widen_baseline(float bin_width, int start)
   {
     const std::vector<long> pos = wide_starts(size, bin_width, start);
@@ -92,7 +96,7 @@ public:
       const unsigned int block = wide_window(i);
       if (!median_wide[i]) Utils::device_malloc(&median_wide[i], size/block);
       median_scrunch5(finer, size/(block/5), median_wide[i]);
-      linear_stretch(median_wide[i], size/block, intermediate, size);
+      centred_stretch(median_wide[i], size/block, block, intermediate, size);
       Utils::d2dcpy(median+pos[i], intermediate+pos[i], size-pos[i]);
       finer = median_wide[i];
     }

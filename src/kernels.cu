@@ -1626,6 +1626,40 @@ hd_error linear_stretch(const hd_float* d_in,
 	return HD_NO_ERROR;
 }
 
+struct centred_stretch_functor
+	: public thrust::unary_function<hd_float,hd_float> {
+	const hd_float* in;
+	long long       n, block, twice_centre;
+	centred_stretch_functor(const hd_float* in_, hd_size in_count, hd_size block_)
+		: in(in_), n(in_count), block(block_), twice_centre(block_ - 1) {}
+	inline __host__ __device__
+	hd_float operator()(unsigned int i) const {
+		// Twice the distance from the first block centre, (block - 1) / 2, in integers so
+		// that the weights are exact.
+		const long long d2 = 2LL * i - twice_centre;
+		if (d2 <= 0) return in[0];
+		const long long j = d2 / (2 * block);
+		if (j >= n - 1) return in[n - 1];
+		const hd_float w = (hd_float) (d2 - j * 2 * block) / (hd_float) (2 * block);
+		return in[j] + w * (in[j + 1] - in[j]);
+	}
+};
+
+hd_error centred_stretch(const hd_float* d_in,
+                         hd_size         in_count,
+                         hd_size         block,
+                         hd_float*       d_out,
+                         hd_size         out_count)
+{
+	using thrust::make_counting_iterator;
+	thrust::device_ptr<hd_float> d_out_begin(d_out);
+	thrust::transform(make_counting_iterator<unsigned int>(0),
+	                  make_counting_iterator<unsigned int>(out_count),
+	                  d_out_begin,
+	                  centred_stretch_functor(d_in, in_count, block));
+	return HD_NO_ERROR;
+}
+
 __global__
 void divide_c_by_f_kernel(cuComplex* c, float* f, unsigned int size, unsigned int gulp_idx)
 {

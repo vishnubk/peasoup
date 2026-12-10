@@ -288,6 +288,15 @@ hd_error linear_stretch(const hd_float* d_in,
                         hd_float*       d_out,
                         hd_size         out_count);
 
+// d_in[j] is the median of input bins [j*block, (j+1)*block).  Interpolate linearly between the
+// block centres onto out_count bins, holding the end values beyond the first and last centre.
+// (linear_stretch puts each value at the start of its block instead.)
+hd_error centred_stretch(const hd_float* d_in,
+                         hd_size         in_count,
+                         hd_size         block,
+                         hd_float*       d_out,
+                         hd_size         out_count);
+
 
 void device_divide_c_by_f(cuComplex* c, 
 			  float* f, 
