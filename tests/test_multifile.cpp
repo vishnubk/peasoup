@@ -225,6 +225,19 @@ int main() {
     CHECK_THROWS(join(50, 200), "--downsamp 200 is more than the 150 samples");
     CHECK_EQ(join(50, 2), 75u);
   }
+  {  // samples left over at the end by --downsamp are counted, so peasoup can say how many it drops
+    auto dropped = [](unsigned downsamp) {
+      std::vector<std::unique_ptr<InputSource>> s;
+      s.emplace_back(new StubSource(150, 60000.0));
+      MultiFileOptions o;
+      o.downsamp = downsamp;
+      return MultiFileFilterbank(std::move(s), o, 0, 0).dropped_input_samples();
+    };
+    CHECK_EQ(dropped(1), (uint64_t)0);
+    CHECK_EQ(dropped(2), (uint64_t)0);
+    CHECK_EQ(dropped(4), (uint64_t)2);
+    CHECK_EQ(dropped(7), (uint64_t)3);
+  }
   {  // killfile channel order: always counted from the highest frequency; inputs reversed on reading are named
     auto has = [](const std::string& s, const char* t) { return s.find(t) != std::string::npos; };
     MultiFileOptions plain;

@@ -259,6 +259,8 @@ class MultiFileFilterbank : public Filterbank {
   unsigned out_nbits() const { return out_nbits_; }
   const MultiFileOptions& options() const { return opts_; }
   bool float_path() const { return !integer_; }
+  // Input samples at the end that do not fill a whole --downsamp output sample, and are left out.
+  uint64_t dropped_input_samples() const { return in_total_ - out_total_ * opts_.downsamp; }
 
   // Same formulas as SigprocFilterbank, with the joined start time and the output sampling time.
   double get_segment_pepoch_accel_search() override {

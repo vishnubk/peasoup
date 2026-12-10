@@ -697,6 +697,10 @@ try {
                       ? ", rescaled every " + std::to_string(args.rescale_interval) + " s"
                       : std::string(", rescaled with constant statistics from the first 10 s")) : std::string())
                 << std::endl;
+      if (multi->dropped_input_samples() > 0)
+        std::cout << "Input: --downsamp " << args.downsamp << " leaves out the last " << multi->dropped_input_samples()
+                  << " input sample(s), " << multi->dropped_input_samples() * header.tsamp / args.downsamp
+                  << " s, which do not fill a whole downsampled sample" << std::endl;
       if (multi->input_format() == InputFormat::Psrfits && !args.cdm_given) {
         args.cdm = multi->chan_dm();
         std::cout << "cdm set from CHAN_DM = " << args.cdm << std::endl;
