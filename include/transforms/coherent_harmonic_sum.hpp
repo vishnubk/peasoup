@@ -80,8 +80,9 @@ struct CoherentSumRung {
   int nharm;                  // H_k = floor(nharms/k)
   int nbins;                  // 2*H_k
   std::vector<int> widths;    // ladder-pruned boxcar bank
-  // Scored global trials: [a0, a1] (fundamental inside the band) union [b0, b1]
-  // (fundamental below the band, k times it inside); empty intervals have a0 > a1.
+  // Scored global trials: [a0, a1] (fundamental from min_freq up) union [b0, b1]
+  // (fundamental below min_freq, k times it in the band); empty intervals have a0 > a1.
+  // Together they cover every trial whose report k*t/q lies in the band (see setup_band).
   int64_t a0, a1, b0, b1;
 };
 

@@ -20,6 +20,10 @@
 //           detections it gives, and where the spectrum is declared unusable.
 //   harm    remove_harmonics, frequency-indexed, against the direct comparison with every
 //           kept hit, on random detection lists that contain harmonic families.
+//   band    For a grid of bands and decimation ladders: every reported frequency in the band is
+//           scored, by the deepest-folded rung that reaches it, and every trial the reference
+//           scores is scored; then a search at a threshold below the noise must detect exactly
+//           the scored trials.
 //   accplan Acceleration trials per DM, from the pipeline's AccelerationPlan.
 //
 // Arguments are key=value pairs; see usage().
@@ -64,6 +68,7 @@ void usage()
     "  empty:  fractions=0,0.01,... pattern=top|blocks fill=0 (power of an empty bin) phase=random|zero\n"
     "          search=1\n"
     "  harm:   n=10000 families=200 seed=1\n"
+    "  band:   nfft=4194304 tsamp=6.4e-5 search_nfft=65536 search_min_freq=150 search_max_freq=1100\n"
     "  accplan: nsamps=N tsamp=s cfreq=MHz foff=MHz acc_start acc_end acc_tol=1.1\n"
     "           acc_pulse_width=64 (us) cdm dm_start dm_end dm_step\n");
 }
@@ -919,6 +924,143 @@ int run_harm(const Args& a)
 }
 
 // ---------------------------------------------------------------------------------------
+// band
+// ---------------------------------------------------------------------------------------
+
+// Reported frequencies (Hz) that rung r scores from trials [t0, t1], widened by half the
+// rung's report spacing so that adjacent intervals touch.
+struct Cover { double lo, hi; int k; };
+
+void add_cover(std::vector<Cover>& c, int k, int64_t t0, int64_t t1, double qT)
+{
+  if (t0 > t1) return;
+  c.push_back(Cover{(k * (double) t0 - 0.5 * k) / qT, (k * (double) t1 + 0.5 * k) / qT, k});
+}
+
+// Total length of [lo, hi] not covered by c.
+double uncovered(std::vector<Cover> c, double lo, double hi)
+{
+  std::sort(c.begin(), c.end(), [](const Cover& x, const Cover& y) { return x.lo < y.lo; });
+  double at = lo, gap = 0.0;
+  for (const Cover& v : c) {
+    if (v.lo > at) gap += std::min(v.lo, hi) - at;
+    at = std::max(at, v.hi);
+    if (at >= hi) break;
+  }
+  if (at < hi) gap += hi - at;
+  return std::max(gap, 0.0);
+}
+
+// For a grid of bands and ladders: every reported frequency in [min_freq, max_freq] must be
+// scored by some rung, and by the deepest-folded rung whose trial grid reaches it; the trials
+// the reference (CoherentSearch.jl's BandMask) scores must all be scored.  Also prints how much
+// of each band the reference's mask leaves unscored.  Then one search of a white spectrum at a
+// threshold below the noise, where every scored trial is a detection, checks that the kernels
+// score exactly the trials of the masks.
+int run_band(const Args& a)
+{
+  const size_t nfft = (size_t) getl(a, "nfft", 1L << 22);
+  const double tsamp = getd(a, "tsamp", 64e-6);
+  const std::vector<double> mins = {0.1, 1.0, 10.0, 30.0, 100.0, 150.0, 183.0, 250.0, 400.0, 700.0, 1000.0};
+  const std::vector<double> maxs = {50.0, 200.0, 1100.0, 2000.0, 5000.0};
+  const std::vector<std::pair<int, int>> ladders = {{60, 6}, {32, 4}, {16, 8}, {60, 1}};
+  int nconf = 0, nfail = 0;
+  for (const auto& ld : ladders) {
+    for (double mx : maxs) {
+      for (double mn : mins) {
+        if (!(mn < mx)) continue;
+        CoherentSumConfig cfg;
+        cfg.nharms = ld.first; cfg.maxdecim = ld.second; cfg.min_freq = mn; cfg.max_freq = mx;
+        cfg.blocksize = 4096;
+        nconf++;
+        std::unique_ptr<CoherentHarmonicSum> cs;
+        try {
+          cs.reset(new CoherentHarmonicSum(cfg, nfft, tsamp));
+        } catch (const std::exception& e) {
+          std::printf("band nharms %d maxdecim %d %g-%g Hz: FAIL (%s)\n", ld.first, ld.second, mn, mx, e.what());
+          nfail++;
+          continue;
+        }
+        const int q = cs->q();
+        const double T = cs->tobs(), qT = q * T, fmax = cs->fund_max(), bmax = cs->band_max();
+        if (!(mn < bmax)) { nconf--; continue; }   // band entirely above Nyquist
+        // The reference's mask, recomputed from its definition.
+        const double rfloor = mn * T - 0.25 / q, rceil = fmax * T + 0.25 / q;
+        const int64_t t_grid_last = (int64_t) std::floor(q * fmax * T);
+        std::vector<Cover> cov, ref;
+        bool superset = true, deepest = true;
+        int kmax = 0;
+        for (const CoherentSumRung& r : cs->rungs()) {
+          kmax = std::max(kmax, r.k);
+          const int64_t tnyq = ((int64_t) q * (int64_t) (nfft / 2) - 1) / r.k;
+          const int64_t a0 = std::max<int64_t>(1, (int64_t) std::ceil(q * rfloor));
+          const int64_t a1 = std::min(t_grid_last, tnyq);
+          const int64_t b0 = std::max<int64_t>(1, (int64_t) std::ceil(q * rfloor / r.k));
+          const int64_t b1 = std::min(std::min(t_grid_last, (int64_t) std::floor(q * rceil / r.k)), tnyq);
+          superset = superset && r.a0 == a0 && r.a1 == a1 && r.b0 == b0 && (b0 > b1 || r.b1 >= b1);
+          add_cover(cov, r.k, r.a0, r.a1, qT);
+          add_cover(cov, r.k, r.b0, r.b1, qT);
+          add_cover(ref, r.k, a0, a1, qT);
+          add_cover(ref, r.k, b0, b1, qT);
+        }
+        // The band's edges can fall up to a report spacing short: that is the grid, not a hole.
+        const double lo = mn + kmax / qT, hi = bmax - kmax / qT;
+        const double hole = uncovered(cov, lo, hi), ref_hole = uncovered(ref, lo, hi);
+        // Deepest fold: between any two interval edges, the smallest k that scores the
+        // midpoint must be the smallest k whose grid of fundamentals reaches it.
+        std::vector<double> edges;
+        for (const Cover& v : cov) { edges.push_back(v.lo); edges.push_back(v.hi); }
+        edges.push_back(lo); edges.push_back(hi);
+        std::sort(edges.begin(), edges.end());
+        for (size_t i = 0; i + 1 < edges.size() && deepest; i++) {
+          const double m = 0.5 * (edges[i] + edges[i + 1]);
+          if (!(m > lo && m < hi) || edges[i + 1] - edges[i] < 4.0 * kmax / qT) continue;
+          int kbest = INT_MAX, kreach = INT_MAX;
+          for (const Cover& v : cov) if (m >= v.lo && m <= v.hi) kbest = std::min(kbest, v.k);
+          for (const CoherentSumRung& r : cs->rungs()) if (m / r.k <= fmax) kreach = std::min(kreach, r.k);
+          deepest = kbest == kreach;
+        }
+        const bool pass = hole == 0.0 && superset && deepest;
+        nfail += !pass;
+        std::printf("band nharms %d maxdecim %d %g-%g Hz (fundamentals to %.6g Hz): reference leaves %.6g Hz "
+                    "unscored, peasoup %.6g Hz; reference trials all scored: %s; deepest rung: %s: %s\n",
+                    ld.first, ld.second, mn, mx, fmax, ref_hole, hole, superset ? "yes" : "NO",
+                    deepest ? "yes" : "NO", pass ? "PASS" : "FAIL");
+      }
+    }
+  }
+  std::printf("band: %d configurations, %d failed\n", nconf, nfail);
+
+  // The kernels score exactly the masked trials.
+  CoherentSumConfig cfg = config_from(a);
+  cfg.min_freq = getd(a, "search_min_freq", 150.0);
+  cfg.max_freq = getd(a, "search_max_freq", 1100.0);
+  cfg.min_snr = -1e30f;
+  cfg.max_raw_hits = 1L << 26;
+  const size_t snfft = (size_t) getl(a, "search_nfft", 1L << 16);
+  const std::vector<float2> spec = white_spectrum(snfft, 1);
+  cufftComplex* d = upload(spec);
+  CoherentHarmonicSum cs(cfg, snfft, tsamp);
+  std::vector<CoherentSumHit> raw;
+  cs.search_raw(d, raw);
+  cudaFree(d);
+  std::vector<std::pair<int64_t, int>> got, want;
+  for (const CoherentSumHit& h : raw) got.push_back(std::make_pair(h.t, h.k));
+  for (int64_t t = cs.first_trial(); t <= cs.last_trial(); t++)
+    for (const CoherentSumRung& r : cs.rungs())
+      if (scored(r, t)) want.push_back(std::make_pair(t, r.k));
+  std::sort(got.begin(), got.end());
+  std::sort(want.begin(), want.end());
+  const bool same = got == want;
+  double fmin_rep = INFINITY, fmax_rep = -INFINITY;
+  for (const CoherentSumHit& h : raw) { fmin_rep = std::min(fmin_rep, h.freq); fmax_rep = std::max(fmax_rep, h.freq); }
+  std::printf("band search: nfft %zu, %g-%g Hz: %zu detections, %zu masked trials, reported %.6g-%.6g Hz: %s\n",
+              snfft, cfg.min_freq, cfg.max_freq, got.size(), want.size(), fmin_rep, fmax_rep,
+              same ? "IDENTICAL" : "DIFFER");
+  return (nfail == 0 && same) ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------------------
 // accplan
 // ---------------------------------------------------------------------------------------
 
@@ -966,6 +1108,7 @@ int main(int argc, char** argv)
     if (mode == "flood") return run_flood(a);
     if (mode == "empty") return run_empty(a);
     if (mode == "harm") return run_harm(a);
+    if (mode == "band") return run_band(a);
     if (mode == "accplan") return run_accplan(a);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());

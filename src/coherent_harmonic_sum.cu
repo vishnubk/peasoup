@@ -477,6 +477,15 @@ CoherentHarmonicSum::~CoherentHarmonicSum()
 //   [b0, b1]: fundamental below min_freq but k times it inside [min_freq, fund_max],
 // with the quarter-step slack the reference uses on both edges, and only while k*t/q is below
 // Nyquist.  The highest fundamental is band_max/kmax so the deepest rung ends at band_max.
+//
+// Deliberate difference from the reference: rung k also scores the trials between the two
+// ranges, reporting (fund_max, k*min_freq).  The reference's band is [min_freq, fund_max] and
+// anything a rung reaches above it is a bonus; here the band is [min_freq, max_freq], and when
+// min_freq > fund_max/k the reference's two ranges leave holes in it (--min_freq 150 with
+// --max_freq 1100 scores nothing between 183 and 300 Hz).  With the fill every frequency in
+// the band is scored by every rung whose grid reaches it, so the deepest-folded rung that can
+// score it always does.  The trials the reference scores are scored as before, bit for bit;
+// with min_freq <= fund_max/kmax (the defaults) there is nothing to fill.
 void CoherentHarmonicSum::setup_band()
 {
   const int kmax = rungs_.back().k;
@@ -496,6 +505,7 @@ void CoherentHarmonicSum::setup_band()
     r.a1 = std::min(t_grid_last, tnyq);
     r.b0 = std::max<int64_t>(1, (int64_t) std::ceil(q * rfloor / r.k));
     r.b1 = std::min(std::min(t_grid_last, (int64_t) std::floor(q * rceil / r.k)), tnyq);
+    r.b1 = std::max(r.b1, std::min(r.a1, r.a0 - 1));   // the fill (see above)
     if (r.a0 <= r.a1) { t_first_ = std::min(t_first_, r.a0); t_last_ = std::max(t_last_, r.a1); }
     if (r.b0 <= r.b1) { t_first_ = std::min(t_first_, r.b0); t_last_ = std::max(t_last_, r.b1); }
   }
