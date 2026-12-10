@@ -1042,10 +1042,12 @@ std::vector<CoherentSumHit> CoherentHarmonicSum::remove_harmonics(const std::vec
 // ---------------------------------------------------------------------------------------
 
 // fourier_interp(r, amps, 64): sum over the 64 bins F-31 .. F+32, F = floor(r + 1e-15), of
-// conj(sinc(o) e^{i pi o}) times the bin, o = (r mod 1) - (j - 31) for the j-th bin.
+// conj(sinc(o) e^{i pi o}) times the bin, o = (r - F) - (j - 31) for the j-th bin.  The offset is
+// taken from the same F as the window; the reference's r mod 1 is one bin off when r + 1e-15
+// rounds up to the next integer, which can only happen for r below about 16 bins.
 void CoherentHarmonicSum::periodic_interp(double r, const float2* window, double* re, double* im)
 {
-  const double dr = std::fmod(r, 1.0);
+  const double dr = r - std::floor(r + 1e-15);
   double sr = 0.0, si = 0.0;
   for (int j = 0; j < kPeriodicTaps; j++) {
     const double o = dr - (double) (j - (kPeriodicTaps / 2 - 1));
