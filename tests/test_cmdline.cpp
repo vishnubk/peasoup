@@ -92,6 +92,8 @@ int main() {
   CHECK_EQ(parse_status({"-i", "a.sf", "-scloffs"}), 3);
   CHECK_EQ(parse_status({"-i", "a.sf", "b.sf", "--not_an_option"}), 3);
   CHECK_EQ(parse_status({"-i", "a.sf", "-downsamp", "0"}), 3);  // a factor of 0 is meaningless
+  CHECK_EQ(parse_status({"-i", "a.sf", "--downsamp", "-1"}), 3);  // not wrapped to 4294967295
+  CHECK_EQ(parse_status({"-i", "a.sf", "-downsamp", "-3"}), 3);
   CHECK_EQ(parse_status({"-i", "a.sf", "--rescale_interval", "-1"}), 3);
   // normalise_presto_style_args maps exactly the five PRESTO flags and leaves everything else alone
   {

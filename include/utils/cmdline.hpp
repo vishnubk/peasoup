@@ -56,7 +56,7 @@ struct CmdLineOptions {
   // ---- input reader (feat/psrfits-input) ----
   std::vector<std::string> infilenames; // -i FILE [FILE ...] (SIGPROC or PSRFITS); infilename == infilenames[0]
   bool cont;                // join files even when not contiguous in time (dspsr -cont, PulsarX --cont)
-  unsigned downsamp;        // PRESTO -downsamp: average this many samples (1 = none)
+  unsigned downsamp;        // PRESTO -downsamp: add this many samples together (1 = none)
   bool noscales;            // PRESTO -noscales:  ignore PSRFITS DAT_SCL
   bool nooffsets;           // PRESTO -nooffsets: ignore PSRFITS DAT_OFFS
   bool noweights;           // PRESTO -noweights: ignore PSRFITS DAT_WTS
@@ -275,9 +275,10 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
                                                                          false, "none", "string", cmd);
 
       // ---- input reader (feat/psrfits-input) ----
-      TCLAP::ValueArg<unsigned> arg_downsamp("", "downsamp",
-        "Average this many input samples together before searching (PRESTO -downsamp; -downsamp also accepted)",
-        false, 1, "unsigned", cmd);
+      // Signed so that a negative value is rejected below instead of wrapping round to 4294967295.
+      TCLAP::ValueArg<long long> arg_downsamp("", "downsamp",
+        "Add this many consecutive input samples together before searching (PRESTO -downsamp; -downsamp also accepted)",
+        false, 1, "integer", cmd);
       TCLAP::SwitchArg arg_cont("", "cont",
         "Join input files even if they are not contiguous in time (as dspsr -cont / PulsarX --cont); -cont also accepted", cmd);
       TCLAP::SwitchArg arg_noscales("", "noscales", "PSRFITS: do not apply DAT_SCL (PRESTO -noscales)", cmd);
@@ -304,8 +305,8 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
           std::cerr << "Error: unknown option " << extra << " (see --help)" << std::endl;
           return false;
         }
-      if (arg_downsamp.getValue() < 1) {
-        std::cerr << "Error: --downsamp must be at least 1" << std::endl;
+      if (arg_downsamp.getValue() < 1 || arg_downsamp.getValue() > 4294967295LL) {
+        std::cerr << "Error: --downsamp must be a whole number of 1 or more" << std::endl;
         return false;
       }
       if (arg_rescale_interval.getValue() < 0) {
@@ -316,7 +317,7 @@ bool read_cmdline_options(CmdLineOptions& args, int argc, char **argv)
       args.infilenames.push_back(arg_infilename.getValue());
       for (const auto& extra : arg_more_inputs.getValue()) args.infilenames.push_back(extra);
       args.cont              = arg_cont.getValue();
-      args.downsamp          = arg_downsamp.getValue();
+      args.downsamp          = (unsigned)arg_downsamp.getValue();
       args.noscales          = arg_noscales.getValue();
       args.nooffsets         = arg_nooffsets.getValue();
       args.noweights         = arg_noweights.getValue();
